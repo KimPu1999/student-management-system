@@ -1,34 +1,51 @@
 <?php
 declare(strict_types=1);
 
-/* Exercise the dependency-light front controller in a child PHP process. This
- * keeps `make test` deterministic when the sandbox cannot bind a local port. */
-$entrypoint = dirname(__DIR__) . '/public/index.php';
-$tests = [
-    ['/api/v1/health', 'GET'],
-    ['/api/v1/config/public', 'GET'],
-    ['/api/v1/analytics/executive', 'GET'],
-    ['/api/v1/auth/login', 'POST'],
+/* Smoke-test the real Laravel HTTP kernel without binding a port or writing
+ * business data. Database-dependent routes are checked for safe responses. */
+error_reporting(error_reporting() & ~E_DEPRECATED & ~E_USER_DEPRECATED);
+
+$root = dirname(__DIR__);
+require $root . '/vendor/autoload.php';
+
+$app = require $root . '/bootstrap/app.php';
+$kernel = $app->make(\Illuminate\Contracts\Http\Kernel::class);
+
+$cases = [
+    ['/api/v1/health', 'GET', [], [200]],
+    ['/api/v1/readiness', 'GET', [], [200, 503]],
+    ['/api/v1/config/public', 'GET', [], [200]],
+    ['/api/v1/analytics/executive', 'GET', [], [401]],
+    ['/api/v1/auth/login', 'POST', [], [422]],
+    ['/api/v1/auth/token', 'POST', [], [422]],
+    ['/api/v1/public/contact', 'POST', [], [422]],
 ];
+
 $failures = 0;
-foreach ($tests as [$path, $method]) {
-    $descriptor = [1 => ['pipe', 'w'], 2 => ['pipe', 'w']];
-    $process = proc_open(PHP_BINARY . ' ' . escapeshellarg($entrypoint), $descriptor, $pipes, dirname(__DIR__, 2), [
-        'REQUEST_URI' => $path,
-        'REQUEST_METHOD' => $method,
-    ]);
-    if (!is_resource($process)) {
-        echo "BLOCKED $path (could not start PHP child)\n";
+foreach ($cases as [$path, $method, $payload, $expectedStatuses]) {
+    $request = \Illuminate\Http\Request::create(
+        'http://localhost' . $path,
+        $method,
+        $method === 'GET' ? [] : $payload,
+        [],
+        [],
+        [
+            'HTTP_ACCEPT' => 'application/json',
+            'CONTENT_TYPE' => 'application/json',
+        ],
+    );
+
+    $response = $kernel->handle($request);
+    $status = $response->getStatusCode();
+    $decoded = json_decode($response->getContent(), true);
+    $ok = in_array($status, $expectedStatuses, true) && is_array($decoded);
+
+    echo ($ok ? 'PASS ' : 'FAIL ') . $path . " (HTTP $status)\n";
+    if (!$ok) {
         $failures++;
-        continue;
     }
-    $body = stream_get_contents($pipes[1]);
-    fclose($pipes[1]);
-    fclose($pipes[2]);
-    $exitCode = proc_close($process);
-    $decoded = json_decode($body, true);
-    $ok = is_array($decoded) && ((in_array($path, ['/api/v1/analytics/executive', '/api/v1/auth/login'], true) && ($decoded['code'] ?? null) === 'AUTH_SERVICE_UNAVAILABLE') || ($decoded['success'] ?? false) === true);
-    echo $ok ? "PASS $path\n" : "FAIL $path (exit=$exitCode)\n";
-    if (!$ok) $failures++;
+
+    $kernel->terminate($request, $response);
 }
+
 exit($failures === 0 ? 0 : 1);

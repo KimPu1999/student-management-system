@@ -3,6 +3,8 @@
 use Illuminate\Foundation\Application;
 use Illuminate\Foundation\Configuration\Exceptions;
 use Illuminate\Foundation\Configuration\Middleware;
+use Illuminate\Http\Request;
+use Illuminate\Database\QueryException;
 
 return Application::configure(basePath: dirname(__DIR__))
     ->withRouting(
@@ -13,7 +15,13 @@ return Application::configure(basePath: dirname(__DIR__))
     )
     ->withMiddleware(function (Middleware $middleware): void {
         $middleware->statefulApi();
+        $middleware->redirectGuestsTo(fn (Request $request): ?string => $request->expectsJson() ? null : '/');
     })
     ->withExceptions(function (Exceptions $exceptions): void {
-        // Domain exception policy is added with the restored Laravel services.
+        $exceptions->shouldRenderJsonWhen(fn (Request $request): bool => $request->is('api/*') || $request->expectsJson());
+        $exceptions->render(function (QueryException $exception, Request $request) {
+            if (!$request->is('api/*')) return null;
+            report($exception);
+            return response()->json(['success' => false, 'message' => 'The database service is unavailable.', 'code' => 'DATABASE_UNAVAILABLE'], 503);
+        });
     })->create();

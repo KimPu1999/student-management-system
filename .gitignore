@@ -5,6 +5,7 @@ vendor/
 node_modules/
 dist/
 build/
+.next/
 .dart_tool/
 .idea/
 coverage/

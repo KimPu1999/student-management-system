@@ -1,0 +1,3 @@
+import Link from 'next/link';
+import SiteShell from '../components/SiteShell';
+export default function Admissions() { return <SiteShell><section className="page-hero"><p className="eyebrow">ADMISSIONS</p><h1>A simpler first step for every family.</h1><p>Learn about EDUCORE schools and start a conversation with an admissions team.</p><Link className="button" href="/contact">Talk to admissions →</Link></section><section className="notice-box"><strong>Online applications</strong><p>Application availability depends on each school’s published intake. Contact a school to confirm dates, requirements, and places.</p></section></SiteShell>; }

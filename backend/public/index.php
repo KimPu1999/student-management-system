@@ -1,6 +1,8 @@
 <?php
 declare(strict_types=1);
 
+if (PHP_VERSION_ID >= 80500) error_reporting(error_reporting() & ~E_DEPRECATED & ~E_USER_DEPRECATED);
+
 /* Use the recovered Laravel application when Composer is available. Keep the
  * dependency-light probe below for environments that cannot install vendor/. */
 $laravelAutoload = dirname(__DIR__) . '/vendor/autoload.php';
@@ -25,7 +27,7 @@ $method = $_SERVER['REQUEST_METHOD'] ?? 'GET';
 $respond = static function (int $status, array $body): never { http_response_code($status); echo json_encode($body, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES); exit; };
 $ok = static fn(string $message, mixed $data = []): array => ['success' => true, 'message' => $message, 'data' => $data];
 
-if ($method !== 'GET' && $path !== '/api/v1/health' && $path !== '/api/v1/auth/login') $respond(401, ['success'=>false,'message'=>'Authentication is required.','code'=>'UNAUTHENTICATED']);
+if ($method !== 'GET' && $path !== '/api/v1/health' && $path !== '/api/v1/auth/login' && $path !== '/api/v1/auth/token') $respond(401, ['success'=>false,'message'=>'Authentication is required.','code'=>'UNAUTHENTICATED']);
 if ($path === '/api/v1/health') $respond(200, $ok('EDUCORE API is healthy.', ['service'=>'api','version'=>'v1','request_id'=>$requestId]));
 if ($path === '/api/v1/auth/login') $respond(503, ['success'=>false,'message'=>'Authentication services are not configured in this environment.','code'=>'AUTH_SERVICE_UNAVAILABLE','errors'=>['dependency'=>['Laravel, PostgreSQL, and Sanctum dependencies are required.']]]);
 if ($path === '/api/v1/readiness') {

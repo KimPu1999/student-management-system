@@ -4,6 +4,7 @@
 use Symfony\Component\Console\Input\ArgvInput;
 
 define('LARAVEL_START', microtime(true));
+if (PHP_VERSION_ID >= 80500) error_reporting(error_reporting() & ~E_DEPRECATED & ~E_USER_DEPRECATED);
 if (!is_file(__DIR__ . '/vendor/autoload.php')) {
     fwrite(STDERR, "EDUCORE Laravel dependencies are not installed. Run composer install in backend/.\n");
     exit(1);

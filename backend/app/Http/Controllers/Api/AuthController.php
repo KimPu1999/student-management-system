@@ -25,11 +25,37 @@ class AuthController
             return response()->json(['success' => false, 'message' => 'Verify your email before signing in.', 'code' => 'EMAIL_NOT_VERIFIED'], 403);
         }
 
-        $token = $user->createToken('educore-web')->plainTextToken;
-        return response()->json(['success' => true, 'message' => 'Signed in successfully.', 'data' => ['user' => $user, 'token' => $token, 'token_type' => 'Bearer']]);
+        $request->session()->regenerate();
+        return response()->json(['success' => true, 'message' => 'Signed in successfully.', 'data' => ['user' => $user]]);
     }
 
-    public function me(): JsonResponse { return response()->json(['success' => true, 'data' => ['user' => request()->user()]]); }
+    public function token(LoginRequest $request): JsonResponse
+    {
+        if (!Auth::attempt($request->only('email', 'password'))) {
+            return response()->json(['success' => false, 'message' => 'The supplied credentials are invalid.', 'code' => 'INVALID_CREDENTIALS'], 422);
+        }
+        $user = $request->user();
+        if ($user->status !== 'active' || !$user->email_verified_at) {
+            Auth::logout();
+            return response()->json(['success' => false, 'message' => 'This account is not ready for mobile access.', 'code' => 'ACCOUNT_NOT_READY'], 403);
+        }
+        $device = trim((string) $request->input('device_name', 'mobile-device'));
+        $token = $user->createToken($device)->plainTextToken;
+        Auth::logout();
+        return response()->json(['success' => true, 'message' => 'Mobile token issued.', 'data' => ['token' => $token, 'token_type' => 'Bearer']]);
+    }
+
+    public function me(): JsonResponse
+    {
+        $user = request()->user();
+        $memberships = \Illuminate\Support\Facades\DB::table('tenant_memberships')
+            ->join('tenants', 'tenants.id', '=', 'tenant_memberships.tenant_id')
+            ->where('tenant_memberships.user_id', $user->getAuthIdentifier())
+            ->where('tenant_memberships.status', 'active')
+            ->orderBy('tenants.name')
+            ->get(['tenants.id', 'tenants.name', 'tenants.slug']);
+        return response()->json(['success' => true, 'data' => ['user' => $user, 'memberships' => $memberships]]);
+    }
 
     public function logout(): JsonResponse
     {
