@@ -1,0 +1,3 @@
+# Public website, CMS, and online admissions
+
+Phase 25 provides multi-tenant public school websites, branding/themes/layouts/menus, localized CMS pages and blocks, articles, galleries, public faculty/program/facility/event projections, SEO metadata and redirects, admission campaigns/intakes/requirements/forms, applicant profiles and relationships, application versioning/documents/reviews/interviews/decisions/offers, billing links, canonical student conversion, inquiries, FAQs, legal documents, consent, approved metrics, and reports/exports. Runtime Next.js, CMS, applicant, payment, and browser verification remain gated by available services.
