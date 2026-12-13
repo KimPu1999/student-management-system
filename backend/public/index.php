@@ -1,6 +1,18 @@
 <?php
 declare(strict_types=1);
 
+/* Use the recovered Laravel application when Composer is available. Keep the
+ * dependency-light probe below for environments that cannot install vendor/. */
+$laravelAutoload = dirname(__DIR__) . '/vendor/autoload.php';
+$laravelFramework = dirname(__DIR__) . '/vendor/laravel/framework/src/Illuminate/Foundation/Application.php';
+$laravelBootstrap = dirname(__DIR__) . '/bootstrap/app.php';
+if (is_file($laravelAutoload) && is_file($laravelFramework) && is_file($laravelBootstrap)) {
+    require $laravelAutoload;
+    $app = require_once $laravelBootstrap;
+    $app->handleRequest(Illuminate\Http\Request::capture());
+    exit;
+}
+
 /* Dependency-light API probe used when Laravel dependencies cannot be installed.
  * The intended Laravel entrypoint remains this same public boundary. */
 $requestId = $_SERVER['HTTP_X_REQUEST_ID'] ?? bin2hex(random_bytes(8));
@@ -13,8 +25,9 @@ $method = $_SERVER['REQUEST_METHOD'] ?? 'GET';
 $respond = static function (int $status, array $body): never { http_response_code($status); echo json_encode($body, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES); exit; };
 $ok = static fn(string $message, mixed $data = []): array => ['success' => true, 'message' => $message, 'data' => $data];
 
-if ($method !== 'GET' && $path !== '/api/v1/health') $respond(401, ['success'=>false,'message'=>'Authentication is required.','code'=>'UNAUTHENTICATED']);
+if ($method !== 'GET' && $path !== '/api/v1/health' && $path !== '/api/v1/auth/login') $respond(401, ['success'=>false,'message'=>'Authentication is required.','code'=>'UNAUTHENTICATED']);
 if ($path === '/api/v1/health') $respond(200, $ok('EDUCORE API is healthy.', ['service'=>'api','version'=>'v1','request_id'=>$requestId]));
+if ($path === '/api/v1/auth/login') $respond(503, ['success'=>false,'message'=>'Authentication services are not configured in this environment.','code'=>'AUTH_SERVICE_UNAVAILABLE','errors'=>['dependency'=>['Laravel, PostgreSQL, and Sanctum dependencies are required.']]]);
 if ($path === '/api/v1/readiness') {
   $pdo = null; $dbReady = false;
   try { $pdo = new PDO('pgsql:host='.getenv('DB_HOST').';port='.getenv('DB_PORT').';dbname='.getenv('DB_DATABASE'), getenv('DB_USERNAME'), getenv('DB_PASSWORD'), [PDO::ATTR_TIMEOUT=>1]); $dbReady = true; } catch (Throwable) {}

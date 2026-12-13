@@ -1,0 +1,1 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>{{ config('app.name', 'EDUCORE') }}</title></head><body><h1>{{ config('app.name', 'EDUCORE') }}</h1><p>Backend bootstrap is available.</p></body></html>
