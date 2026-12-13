@@ -25,7 +25,8 @@ h1 { font-size: clamp(44px, 7vw, 80px); line-height: .98; letter-spacing: -.05em
 .portal-grid span { color: #64748b; font-size: 14px; }
 .notice-box { max-width: 1124px; margin: 0 auto 50px; }
 .contact-form { max-width: 650px; margin: 0 auto 80px; padding: 0 28px; display: grid; gap: 14px; }
-.contact-form input, .contact-form textarea { width: 100%; border: 1px solid #dce3ef; border-radius: 8px; padding: 12px; font: inherit; }
+.contact-form label { display: grid; gap: 6px; color: #334155; font-size: 13px; font-weight: 700; }
+.contact-form input, .contact-form textarea, .contact-form select { width: 100%; border: 1px solid #dce3ef; border-radius: 8px; padding: 12px; font: inherit; background: white; }
 .contact-form textarea { resize: vertical; }
 .honeypot { position: absolute; left: -10000px; opacity: 0; }
 .form-success, .form-error { padding: 10px; border-radius: 8px; font-size: 14px; }
@@ -33,4 +34,20 @@ h1 { font-size: clamp(44px, 7vw, 80px); line-height: .98; letter-spacing: -.05em
 .form-error { color: #b91c1c; background: #fef2f2; }
 .site-footer { max-width: 1180px; margin: auto; padding: 70px 28px 26px; color: #94a3b8; font-size: 13px; display: flex; justify-content: space-between; }
 .site-footer a { text-decoration: none; }
+.standalone-auth { min-height: 100vh; display: grid; place-items: center; padding: 24px; background: #10172b; }
+.standalone-auth form { width: min(440px, 100%); display: grid; gap: 12px; background: white; padding: 34px; border-radius: 16px; box-shadow: 0 16px 50px #0004; }
+.standalone-auth h1 { font-size: 42px; margin: 0 0 6px; color: #111827; }
+.standalone-auth p:not(.eyebrow) { color: #64748b; line-height: 1.5; }
+.standalone-auth label { display: grid; gap: 6px; color: #334155; font-size: 13px; font-weight: 700; }
+.standalone-auth input { border: 1px solid #dce3ef; border-radius: 8px; padding: 11px; font: inherit; }
+.standalone-auth a { color: #4f46e5; text-align: center; font-size: 13px; }
+.auth-result { width: min(520px, 100%); background: white; padding: 34px; border-radius: 16px; box-shadow: 0 16px 50px #0004; }
+.auth-result h1 { font-size: 36px; margin: 0 0 12px; color: #111827; }
+.auth-result a { display: block; margin-top: 18px; color: #4f46e5; text-align: center; font-size: 13px; }
+.portal-login { max-width: 760px; margin: 0 auto 80px; display: grid; grid-template-columns: 1fr 1fr; gap: 28px; padding: 28px; border: 1px solid #e4e9f2; border-radius: 18px; background: white; }
+.portal-login-copy h2 { margin: 0 0 10px; }
+.portal-login form { display: grid; gap: 12px; }
+.portal-login label { display: grid; gap: 6px; font-size: 13px; font-weight: 700; }
+.portal-login input { border: 1px solid #dce3ef; border-radius: 10px; padding: 11px; font: inherit; }
 @media (max-width: 760px) { .site-header { align-items: flex-start; gap: 18px; } .site-header nav { flex-wrap: wrap; justify-content: flex-end; gap: 10px; } .hero, .page-hero { padding: 90px 18px 70px; } .features, .prose-grid, .portal-grid { grid-template-columns: 1fr; padding: 0 18px; } .notice-box { margin-left: 18px; margin-right: 18px; } .contact-form { padding: 0 18px; } .site-footer { display: block; padding: 60px 18px 24px; } }
+@media (max-width: 760px) { .portal-login { grid-template-columns: 1fr; margin-left: 18px; margin-right: 18px; } }

@@ -1,3 +1,3 @@
 # Verification report
 
-PHP syntax passed. Backend smoke tests were blocked because the server could not bind in the sandbox. Frontend and website builds were blocked by missing dependencies; Docker, Flutter, PostgreSQL, Redis, browser/device runtimes, providers, backups, and signing infrastructure were unavailable. The complete release gate is therefore NO-GO.
+PHP syntax, Laravel smoke checks, disposable PostgreSQL migrations, cross-module acceptance, MFA security acceptance, frontend build, and website build passed. Browser screenshots, Flutter compilation, Docker/deployment, Redis/provider, backup/restore, signing, and production gates remain unavailable, so the complete release gate is still NO-GO.

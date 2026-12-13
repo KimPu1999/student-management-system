@@ -1,3 +1,3 @@
 # Route coverage
 
-Machine-readable coverage is in `route-inventory.json`. API prefixes fail closed when authentication services are unavailable. Direct browser, refresh, dynamic, nested, deep-link, unauthorized, and feature-disabled route verification was not possible without a running server/browser.
+Machine-readable coverage is in `route-inventory.json`. Authenticated API routes, tenant denial, invalid-token denial, logout/revocation, public content, and dynamic CMS endpoints were exercised against the disposable runtime. Direct browser screenshots and device-level route verification remain unavailable because browser automation was not available.

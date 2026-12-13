@@ -2,7 +2,7 @@
 
 ## Evidence
 
-The only Git commit contains a PHP front controller, SQL contracts, a console probe, and no Laravel application tree. Git history contains no deleted Laravel files to recover. The reconstruction therefore adds the smallest Laravel 11-compatible application shell around the existing API boundary while preserving the dependency-free fallback.
+The only Git commit contained a PHP front controller, SQL contracts, a console probe, and no Laravel application tree. Git history contained no deleted Laravel files to recover. The reconstruction therefore added a Laravel 11-compatible application shell around the existing API boundary, then added a data-preserving integration migration and a whitelist-driven table-backed enterprise baseline while preserving the dependency-free fallback.
 
 ## Added
 
@@ -12,7 +12,10 @@ The only Git commit contains a PHP front controller, SQL contracts, a console pr
 - Core configuration for app, auth, database, cache, session, queue, logging, filesystems, services, and CORS.
 - User model, login request, and authentication controller.
 - Storage placeholders and welcome view.
+- Additive Phase 01–27 contract migration with repairs for three source SQL defects that prevented application.
+- Authenticated module catalog/API and responsive admin navigation for real tenant-scoped tables.
+- Password recovery, security-status, and session-management endpoints.
 
 ## Not claimed
 
-The full Phase 01-30 domain application is not present in the repository and was not fabricated. Composer resolution timed out at Packagist, so Artisan, Sanctum, database connectivity, migrations, route listing, and real frontend-to-Laravel authentication remain unverified.
+The full Phase 01–30 domain application is still not present and is not fabricated. The recovered core and integrated table-backed baseline are verified against a disposable PostgreSQL database; the detailed boundary between verified baselines and incomplete domain workflows is recorded in [phase-30-actual-audit.md](./phase-30-actual-audit.md). Flutter compilation, browser regression, production deployment, and complete role-specific/business workflows remain unverified.

@@ -1,4 +1,4 @@
-.PHONY: setup dev backend frontend website up down logs migrate seed test lint build check status
+.PHONY: setup dev backend frontend website up down logs migrate seed test acceptance security-acceptance lint build check status
 setup:
 	@test -f .env || cp .env.example .env
 	@test -f backend/.env || cp backend/.env.example backend/.env
@@ -27,6 +27,10 @@ seed:
 	@php backend/bin/console seed
 test:
 	@php backend/tests/run.php
+acceptance:
+	@php backend/tests/workflow.php
+security-acceptance:
+	@php backend/tests/security.php
 lint:
 	@php -l backend/public/index.php
 	@php -l backend/routes/console.php

@@ -1,3 +1,3 @@
 # Backend test report
 
-PHP syntax passed. The smoke harness reported the API server was not running; starting a local server was blocked by sandbox bind permissions. Laravel/Pest execution was unavailable because dependencies are not installed.
+PHP syntax passed. Laravel boots on the disposable PostgreSQL cluster; `make check`, `make acceptance`, and `make security-acceptance` passed. The repository uses explicit in-process acceptance scripts rather than Pest. Browser/device, provider, and production deployment tests remain open.

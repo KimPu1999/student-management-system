@@ -1,3 +1,3 @@
 # Testing
 
-Executed checks are recorded in the Phase 01 verification report. The smoke test is intentionally non-destructive. Laravel, browser, and Flutter suites are blocked until their dependencies/toolchains are available; no unexecuted check is reported as passing.
+Executed checks are recorded in the recovery and Phase 30 audit reports. The smoke and workflow suites are intentionally explicit about disposable database writes. Laravel, frontend, website, and PostgreSQL acceptance checks have passed in the disposable environment; browser automation and Flutter suites remain blocked when their toolchains are unavailable. No unexecuted check is reported as passing.

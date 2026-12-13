@@ -4,7 +4,7 @@ Date: 2026-12-13 (Asia/Yangon)
 
 ## Executive result
 
-Development status: **GO for the recovered core**. Composer dependencies are installed from the configured mirror, the real Laravel runtime boots, migrations apply to an isolated disposable PostgreSQL cluster, Sanctum authentication works, tenant-scoped student CRUD works, and both web builds pass.
+Development status: **GO for the recovered core and integrated table-backed enterprise baseline**. Composer dependencies are installed from the configured mirror, the real Laravel runtime boots, the additive Phase 01–27 SQL contracts apply to an isolated disposable PostgreSQL cluster, Sanctum authentication/security endpoints work, tenant-scoped module browsing works, and both web builds pass.
 
 Production status: **NO-GO**. The production database/credentials are not configured here, the full Phase 01–30 enterprise surface is not implemented, Flutter cannot be compiled on this machine, and browser-level regression evidence is still outstanding.
 
@@ -20,9 +20,13 @@ No database reset, destructive migration, secret overwrite, or existing applicat
 | Admin account | Passed | `educore:admin` created an active verified administrator and workspace, then a second run preserved the password and reported idempotent verification. |
 | Admin login | Passed | Bearer-token login and Sanctum session-cookie login both returned 200; `/auth/me` returned the authenticated user and workspace membership. |
 | Protected dashboard | Passed for recovered core | Tenant-scoped dashboard returned 200 with live student/branch counts and explicit nulls for not-yet-migrated modules. |
-| Public website | Passed | `npm run build --prefix website` generated 13 static routes successfully. |
+| Public website | Passed | `npm run build --prefix website` generated 26 routes, including login, email verification, MFA, password recovery, public content collections, online admissions, and dynamic CMS pages. |
 | API-backed CRUD | Passed for recovered core | Student list/create/update/archive and cross-tenant denial passed; public contact returned 201 against disposable PostgreSQL. |
-| Phase 01–30 | Partially implemented | The matrix below distinguishes runtime-verified core recovery from SQL contracts and unimplemented enterprise modules. |
+| Enterprise module baseline | Passed for integrated baseline | Additive migration applied the existing phase SQL contracts; whitelisted module catalog/API and admin navigation expose real tables with tenant scoping. |
+| Cross-module acceptance workflow | Passed on disposable tenant | `make acceptance` exercises real branch, teacher/guardian/student setup, academics, enrollment, attendance, examination/result, LMS course/lesson, finance/accounting, CMS, public admissions, unauthorized access, logout, token revocation, and tenant isolation. |
+| MFA/security acceptance | Passed on disposable account | `make security-acceptance` exercises TOTP setup/confirmation, MFA-required mobile login, challenge verification, security/profile/login-history APIs, and cleanup. |
+| RBAC boundary | Passed on disposable tenant | Super Administrator access succeeds; a tenant member without a role is denied with `PERMISSION_DENIED` HTTP 403. |
+| Phase 01–30 | Partially implemented | [phase-30-actual-audit.md](./phase-30-actual-audit.md) distinguishes runtime-verified baselines from incomplete domain workflows. |
 
 ## Changes made
 
@@ -32,10 +36,18 @@ No database reset, destructive migration, secret overwrite, or existing applicat
 - Configured UUID identity behavior on `App\\Models\\User`.
 - Added `php artisan educore:admin` for secure, idempotent administrator creation. New passwords require at least 12 characters; existing passwords are never overwritten.
 - Added tenant-scoped student CRUD and API-backed dashboard metrics with an explicit `X-Tenant-Id` membership check.
+- Added a data-preserving additive migration that applies the repository’s existing Phase 01–27 SQL contracts without resetting data; repaired three source-contract defects that prevented migration (guardian constraint closure, attendance policy uniqueness, and missing timestamp columns used by indexes).
+- Added a whitelist-driven module catalog/API and an authenticated responsive admin shell covering the enterprise navigation groups. Module writes are tenant-scoped and archive rather than delete where the table supports status.
+- Added explicit transactional workflow endpoints for academic setup, enrollment, attendance marking, examination registration, result/GPA calculation, invoices, payments/receipts/double-entry journals, CMS publication, and public admissions.
+- Added role-aware tenant middleware and idempotent Super Administrator provisioning; unprivileged tenant members are denied on module/workflow routes.
+- Added explicit profile/password, signed email-verification, TOTP MFA, recovery-code, login-history, challenge, and session-management APIs plus authenticated admin Profile/Security views.
 - Added Sanctum session login for the web app and a separate bearer-token endpoint for mobile clients.
+- Added generic password-recovery, security-status, session-listing, and token-revocation endpoints; full MFA and production mail-provider integration are not claimed.
 - Added a rate-limited, validated public contact API backed by a PostgreSQL table and connected the Next.js contact form to it.
 - Added reusable public-site navigation and About, Schools, Academics, Admissions, Contact, portal, Privacy, and Terms routes.
+- Added public Courses, News, Events, Announcements, FAQ, online application, and dynamic published-CMS routes backed by Laravel public APIs.
 - Replaced the mobile placeholder navigation with secure-token login, `/auth/me` workspace discovery, secure storage, workspace selection, logout, and student portal shell flows using the existing Flutter dependencies.
+- Extended the mobile shell with selected-tenant persistence, live module-backed portal cards for student/teacher/guardian flows, profile/settings routes, and secure logout. Flutter compilation remains unavailable here.
 - Added Composer lock/vendor recovery, framework-table/core-domain migrations, disposable PostgreSQL verification, and a real Laravel-kernel smoke suite.
 - Fixed UUID Sanctum token relationships and trusted tenant assignment for student/branch writes.
 
@@ -54,6 +66,18 @@ frontend: npm run typecheck
 frontend: npm run build
 npm run build --prefix website
 composer check-platform-reqs
+DB_HOST=/private/tmp/educore-pg-socket DB_PORT=55432 make check
+
+# Opt-in against a disposable tenant/database; this creates acceptance fixtures.
+DB_HOST=/private/tmp/educore-pg-socket DB_PORT=55432 \
+EDUCORE_ACCEPTANCE_EMAIL=... EDUCORE_ACCEPTANCE_PASSWORD=... \
+EDUCORE_ACCEPTANCE_TENANT=... EDUCORE_ACCEPTANCE_BRANCH=... \
+make acceptance
+
+# Opt-in against the same disposable account; enables and then disables MFA.
+DB_HOST=/private/tmp/educore-pg-socket DB_PORT=55432 \
+EDUCORE_SECURITY_EMAIL=... EDUCORE_SECURITY_PASSWORD=... \
+make security-acceptance
 ```
 
 The smoke suite now exercises the real Laravel HTTP kernel without binding a port or writing business data. It passed health, readiness, public config, protected-resource authentication, request validation, and public-contact validation.
@@ -72,7 +96,7 @@ php artisan educore:admin admin@example.com --name="EDUCORE Administrator" --sch
 php artisan serve --host=127.0.0.1 --port=8000
 ```
 
-Admin login URL: `http://localhost:5173/#login`.
+Admin login URL: `http://localhost:5173/#login` or the public website `/login` route.
 
 API health URL: `http://127.0.0.1:8000/api/v1/health`.
 
@@ -81,7 +105,7 @@ Readiness URL: `http://127.0.0.1:8000/api/v1/readiness`.
 ## Remaining blockers
 
 1. Point the recovered backend at the intended non-disposable PostgreSQL instance and run a reviewed production migration plan; no production database was touched during recovery.
-2. Implement and test the missing domain controllers, policies, resources, validation, migrations, and frontend workflows before treating any Phase 01–30 report as complete.
+2. Implement and test the missing domain controllers, policies, resources, validation, approval workflows, reports, exports, and frontend workflows before treating any Phase 01–30 report as complete.
 3. Run browser, financial-integrity, full tenant-isolation, mobile-contract, and security regression tests against a disposable non-production database.
 4. Install Flutter/Dart to compile and analyze the updated mobile client; the toolchain is not installed on this machine.
 
@@ -93,6 +117,9 @@ Readiness URL: `http://127.0.0.1:8000/api/v1/readiness`.
 - `backend/app/Models/User.php`
 - `backend/routes/console.php`
 - `backend/app/Http/Controllers/Api/DashboardController.php`
+- `backend/app/Http/Controllers/Api/AuthController.php`
+- `backend/app/Http/Controllers/Api/ModuleController.php`
+- `backend/config/modules.php`
 - `backend/app/Http/Controllers/Api/StudentController.php`
 - `backend/app/Http/Middleware/ResolveTenant.php`
 - `backend/app/Models/{Tenant,Branch,Student}.php`
@@ -103,6 +130,8 @@ Readiness URL: `http://127.0.0.1:8000/api/v1/readiness`.
 - `mobile/lib/main.dart`
 - `docs/phase-verification-matrix.md`
 - `backend/database/migrations/2026_12_13_000001_align_core_auth_schema.php`
+- `backend/database/migrations/2026_12_13_000005_integrate_phase_contracts.php`
+- `docs/phase-30-actual-audit.md`
 
 Removed obsolete files: none.
 

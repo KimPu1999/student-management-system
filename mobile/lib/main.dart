@@ -16,8 +16,9 @@ class Workspace {
 }
 
 class MobileSession {
-  final String token; final String name; final List<Workspace> workspaces;
-  const MobileSession({required this.token, required this.name, required this.workspaces});
+  final String token; final String name; final String email; final List<Workspace> workspaces; final String? workspaceId;
+  const MobileSession({required this.token, required this.name, required this.email, required this.workspaces, this.workspaceId});
+  MobileSession copyWith({String? workspaceId}) => MobileSession(token: token, name: name, email: email, workspaces: workspaces, workspaceId: workspaceId ?? this.workspaceId);
 }
 
 class SessionController extends StateNotifier<MobileSession?> {
@@ -31,10 +32,12 @@ class SessionController extends StateNotifier<MobileSession?> {
     final me = await dio.get('/api/v1/auth/me', options: Options(headers: {'Authorization': 'Bearer $token'}));
     final data = me.data['data'] as Map<String, dynamic>;
     final memberships = (data['memberships'] as List<dynamic>? ?? []).cast<Map<String, dynamic>>().map((item) => Workspace(id: item['id'] as String, name: item['name'] as String)).toList();
-    state = MobileSession(token: token, name: (data['user']['name'] as String?) ?? email, workspaces: memberships);
+    final selected = await storage.read(key: 'tenant_id');
+    state = MobileSession(token: token, name: (data['user']['name'] as String?) ?? email, email: (data['user']['email'] as String?) ?? email, workspaces: memberships, workspaceId: selected);
   }
 
-  Future<void> logout() async { await storage.delete(key: 'access_token'); state = null; }
+  Future<void> selectWorkspace(Workspace workspace) async { await storage.write(key: 'tenant_id', value: workspace.id); if (state != null) state = state!.copyWith(workspaceId: workspace.id); }
+  Future<void> logout() async { await storage.delete(key: 'access_token'); await storage.delete(key: 'tenant_id'); state = null; }
 }
 
 final routerProvider = Provider<GoRouter>((ref) => GoRouter(
@@ -43,6 +46,10 @@ final routerProvider = Provider<GoRouter>((ref) => GoRouter(
     GoRoute(path: '/login', builder: (_, __) => const LoginPage()),
     GoRoute(path: '/workspace-selection', builder: (_, __) => const WorkspaceSelectionPage()),
     GoRoute(path: '/student/home', builder: (_, __) => const StudentHomePage()),
+    GoRoute(path: '/teacher/home', builder: (_, __) => const PortalHomePage(role: 'Teacher')),
+    GoRoute(path: '/guardian/home', builder: (_, __) => const PortalHomePage(role: 'Guardian')),
+    GoRoute(path: '/profile', builder: (_, __) => const ProfilePage()),
+    GoRoute(path: '/settings', builder: (_, __) => const SettingsPage()),
     GoRoute(path: '/sync-status', builder: (_, __) => const SyncStatusPage()),
   ],
 ));
@@ -83,13 +90,52 @@ class _LoginPageState extends ConsumerState<LoginPage> {
 class WorkspaceSelectionPage extends ConsumerWidget {
   const WorkspaceSelectionPage({super.key});
   @override
-  Widget build(BuildContext context, WidgetRef ref) { final session = ref.watch(sessionProvider); final workspaces = session?.workspaces ?? []; return Scaffold(appBar: AppBar(title: const Text('Choose workspace'), actions: [IconButton(onPressed: () { ref.read(sessionProvider.notifier).logout(); context.go('/login'); }, icon: const Icon(Icons.logout))]), body: workspaces.isEmpty ? const Center(child: Text('No authorized school workspace is available.')) : ListView(padding: const EdgeInsets.all(20), children: workspaces.map((workspace) => Card(child: ListTile(title: Text(workspace.name), trailing: const Icon(Icons.chevron_right), onTap: () => context.go('/student/home')))).toList()); }
+  Widget build(BuildContext context, WidgetRef ref) { final session = ref.watch(sessionProvider); final workspaces = session?.workspaces ?? []; return Scaffold(appBar: AppBar(title: const Text('Choose workspace'), actions: [IconButton(onPressed: () { ref.read(sessionProvider.notifier).logout(); context.go('/login'); }, icon: const Icon(Icons.logout))]), body: workspaces.isEmpty ? const Center(child: Text('No authorized school workspace is available.')) : ListView(padding: const EdgeInsets.all(20), children: workspaces.map((workspace) => Card(child: ListTile(title: Text(workspace.name), trailing: const Icon(Icons.chevron_right), onTap: () async { await ref.read(sessionProvider.notifier).selectWorkspace(workspace); if (context.mounted) context.go('/student/home'); }))).toList()); }
 }
 
-class StudentHomePage extends ConsumerWidget {
+class StudentHomePage extends StatelessWidget {
   const StudentHomePage({super.key});
+  @override Widget build(BuildContext context) => const PortalHomePage(role: 'Student');
+}
+
+class PortalHomePage extends ConsumerWidget {
+  final String role;
+  const PortalHomePage({super.key, required this.role});
+
+  Future<Response<dynamic>> module(WidgetRef ref, String key) {
+    final session = ref.read(sessionProvider);
+    return ref.read(apiProvider).get('/api/v1/modules/$key', options: Options(headers: {'Authorization': 'Bearer ${session?.token}', 'X-Tenant-Id': session?.workspaceId}));
+  }
+
   @override
-  Widget build(BuildContext context, WidgetRef ref) { final session = ref.watch(sessionProvider); return Scaffold(appBar: AppBar(title: const Text('Student portal'), actions: [IconButton(onPressed: () => context.go('/sync-status'), icon: const Icon(Icons.sync))]), body: ListView(padding: const EdgeInsets.all(20), children: [Text('Welcome, ${session?.name ?? 'student'}', style: Theme.of(context).textTheme.headlineSmall), const SizedBox(height: 20), const Card(child: ListTile(leading: Icon(Icons.calendar_today), title: Text('Attendance'), subtitle: Text('Attendance data will appear here.'))), const Card(child: ListTile(leading: Icon(Icons.schedule), title: Text('Timetable'), subtitle: Text('Your timetable will appear here.'))), const Card(child: ListTile(leading: Icon(Icons.assessment), title: Text('Results'), subtitle: Text('Published academic results will appear here.')))]); }
+  Widget build(BuildContext context, WidgetRef ref) {
+    final session = ref.watch(sessionProvider);
+    final tenantId = session?.workspaceId;
+    if (session == null || tenantId == null) return const Scaffold(body: Center(child: Text('Choose a school workspace first.')));
+    final cards = role == 'Student'
+        ? const [('student-attendance', 'Attendance', Icons.calendar_today), ('timetable', 'Timetable', Icons.schedule), ('results', 'Examination results', Icons.assessment), ('courses', 'LMS courses', Icons.school), ('assignments', 'Assignments', Icons.assignment), ('outstanding-balances', 'Fees', Icons.payments), ('notifications', 'Notifications', Icons.notifications)]
+        : role == 'Teacher'
+            ? const [('student-attendance', 'Class attendance', Icons.fact_check), ('timetable', 'Timetable', Icons.schedule), ('assignments', 'Assignments', Icons.assignment), ('courses', 'Courses', Icons.school), ('notifications', 'Notifications', Icons.notifications)]
+            : const [('student-attendance', 'Learner attendance', Icons.calendar_today), ('results', 'Results', Icons.assessment), ('outstanding-balances', 'Fees', Icons.payments), ('notifications', 'Notifications', Icons.notifications)];
+    return Scaffold(appBar: AppBar(title: Text('$role portal'), actions: [IconButton(onPressed: () => context.go('/profile'), icon: const Icon(Icons.account_circle_outlined)), IconButton(onPressed: () => context.go('/settings'), icon: const Icon(Icons.settings_outlined)), IconButton(onPressed: () => context.go('/sync-status'), icon: const Icon(Icons.sync))]), body: ListView(padding: const EdgeInsets.all(20), children: [Text('Welcome, ${session.name}', style: Theme.of(context).textTheme.headlineSmall), Text(session.email, style: Theme.of(context).textTheme.bodySmall), const SizedBox(height: 18), ...cards.map((card) => LiveModuleCard(title: card.$2, icon: card.$3, future: module(ref, card.$1)))]);
+  }
+}
+
+class LiveModuleCard extends StatelessWidget {
+  final String title; final IconData icon; final Future<Response<dynamic>> future;
+  const LiveModuleCard({super.key, required this.title, required this.icon, required this.future});
+  @override
+  Widget build(BuildContext context) => Card(child: FutureBuilder<Response<dynamic>>(future: future, builder: (context, snapshot) { if (snapshot.connectionState == ConnectionState.waiting) return ListTile(leading: Icon(icon), title: Text(title), subtitle: const LinearProgressIndicator()); if (snapshot.hasError) return ListTile(leading: Icon(icon), title: Text(title), subtitle: const Text('Unavailable for this workspace.')); final rows = snapshot.data?.data?['data']?['rows']?['data'] as List<dynamic>? ?? []; return ListTile(leading: Icon(icon), title: Text(title), subtitle: Text(rows.isEmpty ? 'No records yet.' : '${rows.length} live record${rows.length == 1 ? '' : 's'}'), trailing: const Icon(Icons.chevron_right)); }));
+}
+
+class ProfilePage extends ConsumerWidget {
+  const ProfilePage({super.key});
+  @override Widget build(BuildContext context, WidgetRef ref) { final session = ref.watch(sessionProvider); return Scaffold(appBar: AppBar(title: const Text('Profile')), body: ListView(padding: const EdgeInsets.all(20), children: [ListTile(leading: const Icon(Icons.person), title: Text(session?.name ?? 'User'), subtitle: Text(session?.email ?? '')), const Divider(), const ListTile(title: Text('Authorized workspaces'), subtitle: Text('Workspace membership is loaded from the Laravel API.'))]); }
+}
+
+class SettingsPage extends StatelessWidget {
+  const SettingsPage({super.key});
+  @override Widget build(BuildContext context) => Scaffold(appBar: AppBar(title: const Text('Settings')), body: ListView(children: const [ListTile(leading: Icon(Icons.language), title: Text('Language'), subtitle: Text('English / Myanmar assets are bundled.')), ListTile(leading: Icon(Icons.dark_mode), title: Text('Appearance'), subtitle: Text('Uses the system appearance setting.')), ListTile(leading: Icon(Icons.security), title: Text('Security'), subtitle: Text('Access tokens remain in secure storage.'))]));
 }
 
 class SyncStatusPage extends StatelessWidget {
