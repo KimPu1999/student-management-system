@@ -10,4 +10,8 @@ build/
 coverage/
 *.log
 docs/phases/phase-01/screenshots/*.png
+docs/phases/phase-02/screenshots/*.png
+docs/phases/phase-03/screenshots/*.png
+docs/phases/phase-04/screenshots/*.png
+docs/phases/phase-05/screenshots/*.png
 

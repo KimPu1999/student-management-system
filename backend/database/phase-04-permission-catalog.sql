@@ -1,0 +1,25 @@
+-- Canonical permission keys. Future modules are registered but remain implemented=false.
+INSERT INTO permissions (name,module,resource,action,description,allowed_scopes,implemented) VALUES
+('platform.dashboard.view','platform','dashboard','view','View the platform dashboard.',ARRAY['platform'],true),
+('platform.schools.view','platform','schools','view','View authorized school directory records.',ARRAY['platform'],true),
+('platform.schools.manage','platform','schools','manage','Manage school lifecycle with approval.',ARRAY['platform'],true),
+('platform.registration.approve','platform','registration','approve','Approve or reject school registrations.',ARRAY['platform'],true),
+('platform.roles.manage','platform','roles','manage','Manage protected platform roles.',ARRAY['platform'],true),
+('platform.audit.view','platform','audit_logs','view','View authorized platform audit events.',ARRAY['platform'],true),
+('school.profile.view','school_management','profile','view','View school profile.',ARRAY['tenant','branch'],true),
+('school.profile.update','school_management','profile','update','Update permitted school profile fields.',ARRAY['tenant'],true),
+('school.branches.view','school_management','branches','view','View authorized branches.',ARRAY['tenant','branch'],true),
+('school.branches.manage','school_management','branches','manage','Create and manage branches.',ARRAY['tenant'],true),
+('school.campuses.manage','school_management','campuses','manage','Manage tenant campuses.',ARRAY['tenant','branch'],true),
+('school.members.view','identity','members','view','View authorized tenant members.',ARRAY['tenant','branch'],true),
+('school.members.manage','identity','members','manage','Manage tenant membership access.',ARRAY['tenant','branch'],true),
+('school.roles.view','identity','roles','view','View tenant role definitions.',ARRAY['tenant'],true),
+('school.roles.manage','identity','roles','manage','Manage eligible custom roles.',ARRAY['tenant'],true),
+('school.roles.assign','identity','roles','assign','Assign eligible roles within controlled scope.',ARRAY['tenant','branch'],true),
+('school.permissions.delegate','identity','permissions','delegate','Delegate explicitly authorized permissions.',ARRAY['tenant','branch'],true),
+('school.users.import','identity','users','import','Import eligible users through invitations.',ARRAY['tenant','branch'],true),
+('school.users.export','identity','users','export','Export an authorized minimized user directory.',ARRAY['tenant','branch'],true),
+('students.access','students','module','access','Future student module access.',ARRAY['tenant','branch'],false),
+('finance.access','finance','module','access','Future finance module access.',ARRAY['tenant','branch'],false),
+('reports.access','reports','module','access','Future reporting module access.',ARRAY['tenant','branch'],false)
+ON CONFLICT (name) DO UPDATE SET module=EXCLUDED.module,resource=EXCLUDED.resource,action=EXCLUDED.action,implemented=EXCLUDED.implemented;
