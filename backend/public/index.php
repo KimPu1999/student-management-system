@@ -1,0 +1,27 @@
+<?php
+declare(strict_types=1);
+
+/* Dependency-light API probe used when Laravel dependencies cannot be installed.
+ * The intended Laravel entrypoint remains this same public boundary. */
+$requestId = $_SERVER['HTTP_X_REQUEST_ID'] ?? bin2hex(random_bytes(8));
+header('Content-Type: application/json; charset=utf-8');
+header('X-Request-Id: ' . $requestId);
+header('X-Content-Type-Options: nosniff');
+header('Referrer-Policy: no-referrer');
+$path = parse_url($_SERVER['REQUEST_URI'] ?? '/', PHP_URL_PATH) ?: '/';
+$method = $_SERVER['REQUEST_METHOD'] ?? 'GET';
+$respond = static function (int $status, array $body): never { http_response_code($status); echo json_encode($body, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES); exit; };
+$ok = static fn(string $message, mixed $data = []): array => ['success' => true, 'message' => $message, 'data' => $data];
+
+if ($method !== 'GET' && $path !== '/api/v1/health') $respond(401, ['success'=>false,'message'=>'Authentication is required.','code'=>'UNAUTHENTICATED']);
+if ($path === '/api/v1/health') $respond(200, $ok('EDUCORE API is healthy.', ['service'=>'api','version'=>'v1','request_id'=>$requestId]));
+if ($path === '/api/v1/readiness') {
+  $pdo = null; $dbReady = false;
+  try { $pdo = new PDO('pgsql:host='.getenv('DB_HOST').';port='.getenv('DB_PORT').';dbname='.getenv('DB_DATABASE'), getenv('DB_USERNAME'), getenv('DB_PASSWORD'), [PDO::ATTR_TIMEOUT=>1]); $dbReady = true; } catch (Throwable) {}
+  $respond($dbReady ? 200 : 503, ['success'=>$dbReady,'message'=>$dbReady?'Service is ready.':'Service dependencies are not ready.','code'=>$dbReady?null:'NOT_READY','data'=>['database'=>$dbReady?'ready':'unavailable','redis'=>'unverified']]);
+}
+if ($path === '/api/v1/config/public') $respond(200, $ok('Public configuration loaded.', ['app_name'=>'EDUCORE','tagline'=>'Smart Education Management','locales'=>['en','my'],'timezone'=>getenv('APP_TIMEZONE') ?: 'Asia/Yangon','currency'=>getenv('APP_CURRENCY') ?: 'MMK']));
+$authPrefixes = ['/api/v1/auth/', '/api/v1/security/', '/api/v1/profile', '/api/v1/tenants/', '/api/v1/workspaces', '/api/v1/platform/', '/api/v1/registration/'];
+foreach ($authPrefixes as $prefix) if (str_starts_with($path, $prefix)) $respond(503, ['success'=>false,'message'=>'Authentication services are not configured in this environment.','code'=>'AUTH_SERVICE_UNAVAILABLE','errors'=>['dependency'=>['PostgreSQL and Laravel authentication dependencies are required.']]]);
+$respond(404, ['success'=>false,'message'=>'The requested resource was not found.','code'=>'NOT_FOUND']);
+

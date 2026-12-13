@@ -1,0 +1,7 @@
+#!/usr/bin/env php
+<?php
+$command = $argv[1] ?? 'status';
+if ($command === 'status') { echo "EDUCORE backend foundation: dependency-light probe\nLaravel dependencies: not installed (Composer mirror unavailable)\n"; exit(0); }
+if ($command === 'migrate') { fwrite(STDERR, "Migration blocked: PostgreSQL service is unavailable.\n"); exit(2); }
+if ($command === 'seed') { fwrite(STDERR, "Seed blocked: PostgreSQL service is unavailable.\n"); exit(2); }
+echo "Usage: status|migrate|seed\n";

@@ -1,0 +1,15 @@
+openapi: 3.0.3
+info:
+  title: EDUCORE API
+  version: 1.0.0
+servers: [{url: http://localhost:8000/api/v1}]
+paths:
+  /health:
+    get:
+      responses: {'200': {description: Healthy}}
+  /readiness:
+    get:
+      responses: {'200': {description: Ready}, '503': {description: Dependency unavailable}}
+  /config/public:
+    get:
+      responses: {'200': {description: Public configuration}}

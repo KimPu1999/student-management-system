@@ -1,0 +1,3 @@
+# Roadmap
+
+Phase 01: foundation, tenancy, API boundary, shell, public site, and mobile manifest. Phase 02: authentication/security schema and UI foundation; full Laravel/Sanctum execution is blocked pending environment dependencies. Phase 03: multi-tenant school, branch, campus, onboarding, subscription, domain, and workspace architecture; persistence verification remains blocked pending services. Phase 04: advanced roles, permissions, and administration after Phase 03 verification. Later phases add students, academics, attendance, examinations, finance, operations, communication, analytics, and compliance hardening.

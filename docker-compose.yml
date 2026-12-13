@@ -1,0 +1,38 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: ${DB_DATABASE:-educore}
+      POSTGRES_USER: ${DB_USERNAME:-educore}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-change-me}
+    ports: ["${POSTGRES_PORT:-5433}:5432"]
+    volumes: [postgres-data:/var/lib/postgresql/data]
+    healthcheck: { test: ["CMD-SHELL", "pg_isready -U ${DB_USERNAME:-educore}"], interval: 5s, timeout: 5s, retries: 10 }
+  redis:
+    image: redis:7-alpine
+    ports: ["${REDIS_PORT:-6379}:6379"]
+    healthcheck: { test: ["CMD", "redis-cli", "ping"], interval: 5s, timeout: 3s, retries: 10 }
+  mailpit:
+    image: axllent/mailpit:latest
+    ports: ["1025:1025", "8025:8025"]
+  backend:
+    build: { context: ./infrastructure/php }
+    working_dir: /var/www/html
+    volumes: ["./backend:/var/www/html"]
+    ports: ["${BACKEND_PORT:-8000}:8000"]
+    depends_on: { postgres: { condition: service_healthy }, redis: { condition: service_healthy } }
+    command: php -S 0.0.0.0:8000 -t public public/index.php
+  frontend:
+    image: node:22-alpine
+    working_dir: /app
+    volumes: ["./frontend:/app"]
+    ports: ["${FRONTEND_PORT:-5173}:5173"]
+    command: sh -c "npm install && npm run dev -- --host 0.0.0.0"
+  website:
+    image: node:22-alpine
+    working_dir: /app
+    volumes: ["./website:/app"]
+    ports: ["${WEBSITE_PORT:-3000}:3000"]
+    command: sh -c "npm install && npm run dev"
+volumes: { postgres-data: {} }
+
