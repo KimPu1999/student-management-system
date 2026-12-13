@@ -1,0 +1,3 @@
+# Library and digital library
+
+Phase 19 provides library locations, cataloging, authors, publishers, editions, identifiers, accessioned copies, memberships/cards, borrowing policies, circulation, renewals, returns, reservations, waiting lists, fines, incidents, acquisitions, donations, inventory, transfers, digital resources/files/versions, copyright, licenses, entitlements, reading progress/history, bookmarks, notes, collections, LMS links, billing/accounting links, notifications, imports, exports, reports, and reconciliation. Runtime circulation, storage delivery, scanning, and reporting remain gated by available services.

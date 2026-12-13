@@ -1,0 +1,3 @@
+# Human resources and payroll
+
+Phase 18 provides recruitment foundations, contracts, onboarding/offboarding, work schedules, overtime, versioned salary structures, benefits, bonuses, incentives, loans, advances, configurable tax/social-security policies, payroll periods/runs, immutable input snapshots, payroll entries, approvals, adjustments, arrears, payment batches, payslips, performance, promotions, separations, final settlements, cost allocation, Phase 17 accounting links, reconciliation, imports, exports, and reports. Runtime payroll calculation and payment remain gated by available services.

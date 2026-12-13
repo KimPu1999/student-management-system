@@ -1,0 +1,3 @@
+# Hostel and student accommodation
+
+Phase 21 provides hostel hierarchy, room/bed capacity, applications, approvals, waiting lists, reservations, allocations, residencies, check-in/out, transfers, resident cards, wardens, duty rosters, roll calls, attendance corrections, leave/outpasses, entry/exit, visitors, guardian handovers, policies, incidents, emergency muster, maintenance, housekeeping, inspections, inventory, meal plans, dining, dietary requirements, complaints, service requests, fees, refundable deposits, billing/accounting/transport links, notifications, imports, exports, reports, and reconciliation. Runtime occupancy, safety, visitor, dining, and financial workflows remain gated by available services.
