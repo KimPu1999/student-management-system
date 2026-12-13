@@ -1,0 +1,3 @@
+# Inventory, assets, health, and campus operations
+
+Phase 22 provides procurement, warehouses, stock locations/items/batches/serials, requisitions/RFQs/quotations/orders/receipts/returns, stock movements/reservations/transfers/counts/valuation, reorder alerts, fixed assets/capitalization/custody/depreciation/impairment/disposal, school clinics and restricted health records, facility bookings, maintenance, preventive maintenance, housekeeping, inspections, incidents, corrective actions, cross-module links, notifications, imports, exports, reports, and reconciliation. Runtime inventory, clinical, facility, and finance workflows remain gated by available services.
