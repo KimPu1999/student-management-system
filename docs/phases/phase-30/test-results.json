@@ -1,0 +1,12 @@
+{
+  "generated_at":"2026-12-13",
+  "results":[
+    {"name":"php-lint","status":"pass","evidence":"php -l backend/public/index.php"},
+    {"name":"backend-smoke","status":"blocked","evidence":"API server could not bind in sandbox"},
+    {"name":"frontend-typecheck-build","status":"blocked","evidence":"frontend/node_modules absent"},
+    {"name":"website-build","status":"blocked","evidence":"website/node_modules absent"},
+    {"name":"docker-compose-validation","status":"blocked","evidence":"docker unavailable"},
+    {"name":"flutter-analysis-tests","status":"blocked","evidence":"flutter unavailable"},
+    {"name":"database-reconciliation","status":"blocked","evidence":"PostgreSQL service unavailable"}
+  ]
+}

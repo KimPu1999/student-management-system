@@ -1,0 +1,17 @@
+name: EDUCORE production readiness
+on:
+  workflow_dispatch:
+  pull_request:
+    paths: ['deploy/**', 'infrastructure/production/**', '.github/workflows/production-readiness.yml']
+permissions: { contents: read }
+jobs:
+  infrastructure:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate production compose
+        run: docker compose -f deploy/docker-compose.production.yml config
+      - name: PHP syntax
+        run: php -l backend/public/index.php
+      - name: Check secret-free deployment templates
+        run: '! grep -RInE "(sk-[A-Za-z0-9]|-----BEGIN|password=[^r]|APP_KEY=base64:[A-Za-z0-9])" deploy infrastructure/production'

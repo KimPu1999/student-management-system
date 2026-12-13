@@ -1,0 +1,12 @@
+{
+  "generated_at": "2026-12-13",
+  "artifacts": [
+    {"identity":"backend-probe","type":"source","path":"backend/public/index.php","version":"repository","build_command":"php -l backend/public/index.php","sha256":"not-calculated","signing":"none","verification":"syntax-pass"},
+    {"identity":"phase-01-29-contracts","type":"source","path":"backend/database/","version":"repository","build_command":"not-built","sha256":"not-calculated","signing":"none","verification":"runtime-blocked"},
+    {"identity":"phase-29-deployment","type":"source","path":"deploy/","version":"repository","build_command":"docker compose config","sha256":"not-calculated","signing":"none","verification":"docker-unavailable"},
+    {"identity":"react-build","type":"build","path":"frontend/dist","version":null,"build_command":"npm run build","sha256":null,"signing":"not-applicable","verification":"blocked-dependencies"},
+    {"identity":"website-build","type":"build","path":"website/.next","version":null,"build_command":"npm run build","sha256":null,"signing":"not-applicable","verification":"blocked-dependencies"},
+    {"identity":"android-artifacts","type":"mobile-build","path":null,"version":null,"build_command":"flutter build","sha256":null,"signing":"not-created","verification":"blocked-toolchain"},
+    {"identity":"ios-artifacts","type":"mobile-build","path":null,"version":null,"build_command":"flutter build ios","sha256":null,"signing":"not-created","verification":"blocked-toolchain"}
+  ]
+}

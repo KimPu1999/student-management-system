@@ -1,0 +1,8 @@
+{
+  "decision":"NO-GO",
+  "scope":"development evidence only",
+  "production_deployment_authorized":false,
+  "blocking_categories":["runtime dependencies","database/redis","Docker","frontend dependencies","Flutter/native toolchains","provider credentials","backup restore evidence","signed artifacts","screenshots"],
+  "passed_checks":["PHP syntax","static route inventory","static deployment artifact inventory"],
+  "next_required_action":"Provision isolated verification environment and rerun the blocked gates with approved synthetic data."
+}

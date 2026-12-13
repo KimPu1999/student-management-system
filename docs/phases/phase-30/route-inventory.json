@@ -1,0 +1,18 @@
+{
+  "generated_at": "2026-12-13",
+  "source": ["frontend/src/main.tsx", "frontend/src/features/navigation/navigationRegistry.ts", "website/app/page.tsx", "mobile/lib/main.dart", "backend/public/index.php"],
+  "routes": [
+    {"surface":"frontend","path":"#","kind":"hash","status":"implemented-foundation"},
+    {"surface":"frontend","path":"#login","kind":"hash","status":"implemented-foundation"},
+    {"surface":"frontend","path":"#security","kind":"hash","status":"implemented-foundation"},
+    {"surface":"website","path":"/","kind":"next","status":"implemented-foundation"},
+    {"surface":"mobile","path":"/splash","kind":"go-router","status":"implemented-foundation"},
+    {"surface":"mobile","path":"/login","kind":"go-router","status":"implemented-foundation"},
+    {"surface":"mobile","path":"/workspace-selection","kind":"go-router","status":"implemented-foundation"},
+    {"surface":"mobile","path":"/student/home","kind":"go-router","status":"implemented-foundation"},
+    {"surface":"mobile","path":"/sync-status","kind":"go-router","status":"implemented-foundation"},
+    {"surface":"api","path":"/api/v1/health","kind":"http","status":"probe"},
+    {"surface":"api","path":"/api/v1/config/public","kind":"http","status":"probe"},
+    {"surface":"api","path":"/api/v1/*","kind":"http","status":"fail-closed-protected-prefix"}
+  ]
+}
