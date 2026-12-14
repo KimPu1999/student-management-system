@@ -10,11 +10,12 @@ Phase 17 adds the additive school-accounting persistence and security contract o
 - `backend/database/phase-17-permission-catalog.sql` with maker-checker, posting, period, banking, budget, closing, and reporting permissions.
 - Accounting architecture, security, module, roadmap, implementation, and verification documentation.
 - Fail-closed API boundary for `/api/v1/accounting/`, `/api/v1/journals/`, `/api/v1/ledger/`, `/api/v1/budgets/`, and `/api/v1/reconciliation/`.
+- Laravel workflow coverage for balanced payment/refund journals and a tenant-scoped accounting report job that aggregates posted journal lines by chart account.
 
 ## Blocked/deferred
 
-Laravel accounting services/controllers/policies, PostgreSQL execution, transactional journal posting, Phase 16 event consumers, bank imports, PDF/spreadsheet reports, queues, React/Flutter clients, browser verification, screenshots, and automated accounting tests require unavailable dependencies/services.
+Full Laravel accounting services/controllers/policies, Phase 16 event consumers, bank imports, PDF/spreadsheet reports, queues, React/Flutter clients, browser verification, screenshots, and automated accounting tests remain incomplete. The disposable PostgreSQL/Laravel acceptance baseline now verifies payment/refund journal posting and the accounting report workflow.
 
 ## Decision
 
-**NO-GO for Phase 18.** The accounting contracts are prepared, but runtime balancing, posting, reconciliation, closing, and reporting verification remain blocked.
+**NO-GO for full Phase 17 sign-off.** Journal balancing/posting and the accounting report baseline pass on disposable PostgreSQL; reconciliation, closing, full statements, and production-grade accounting integration remain.

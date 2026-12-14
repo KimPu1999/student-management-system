@@ -11,10 +11,10 @@ Phase 23 adds the additive messaging, notification, meeting, moderation, and com
 - Communication architecture, security, module, roadmap, implementation, and verification documentation.
 - Fail-closed API boundary for `/api/v1/communication/`, `/api/v1/messages/`, `/api/v1/announcements/`, `/api/v1/notifications/`, and `/api/v1/meetings/`.
 
-## Blocked/deferred
+## Remaining/deferred
 
-Laravel communication services/controllers/policies, PostgreSQL execution, WebSocket broadcasting, provider webhooks, queue workers, private media delivery, moderation runtime, React/Flutter clients, browser/performance/security verification, screenshots, and automated communication tests require unavailable dependencies/services.
+Full communication services/policies, WebSocket broadcasting, provider webhooks, queue workers, private media delivery, human moderation decisions, meetings, React/Flutter clients, browser/performance/security verification, screenshots, and production communication tests remain deferred. The implemented message/moderation-intake/queued-campaign baseline is covered by `make acceptance` against a disposable PostgreSQL tenant.
 
 ## Decision
 
-**NO-GO for Phase 24.** The communication contracts are prepared, but runtime authorization, delivery, realtime, moderation, safeguarding, and meeting verification remain blocked.
+**NO-GO for full Phase 24 sign-off.** Runtime direct messaging, announcement/notification acknowledgement, moderation intake/evidence, and queued campaign persistence are verified; external delivery, realtime, human moderation, safeguarding, and meeting controls remain incomplete.

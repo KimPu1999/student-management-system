@@ -6,11 +6,11 @@
 | Hostel table coverage | PASS | Requested accommodation, attendance, safety, operations, dining, finance, integration, and job tables are present |
 | Occupancy/safeguarding markers | PASS | Active residency/bed partial indexes, unique roll-call/meal/event records, effective dates, and exact deposit fields are present |
 | PHP syntax | PASS | Existing PHP entrypoints remain valid after route-boundary update |
-| PostgreSQL execution | BLOCKED | PostgreSQL server unavailable |
-| Laravel hostel runtime | BLOCKED | Laravel dependencies unavailable |
-| Occupancy/guardian/emergency runtime | BLOCKED | Runtime authorization, locking, notification, and safety services unavailable |
-| Billing/accounting integration | BLOCKED | Phase 16/17 runtime services unavailable |
+| PostgreSQL execution | PASS for disposable verification | Additive migrations applied to `/private/tmp/educore-pg-recovery`; no existing application database was modified |
+| Laravel hostel runtime | PASS for implemented baseline | `make acceptance` verifies allocation, residency, roll-call, incident, guardian handover, emergency muster, and fee/deposit billing persistence |
+| Occupancy/guardian/emergency runtime | PASS for baseline | Approved guardian handover and emergency event/muster/record rows are persisted with tenant and residency scope |
+| Billing/accounting integration | PASS for baseline | Acceptance verifies a hostel fee creates a fee version, optional deposit requirement, tenant billing account, invoice, and billing link; full reconciliation remains |
 | React/Flutter implementation | BLOCKED | Toolchains unavailable |
 | Browser verification/screenshots | BLOCKED | Browser tooling unavailable |
 
-No residency, room occupancy, roll-call, visitor, guardian handover, emergency outcome, deposit refund, reconciliation result, or test pass is claimed as runtime-verified.
+The verified scope is the implemented allocation/roll-call/incident/guardian-handover/emergency-muster/fee baseline. Visitor management, leave/outpass, dining, maintenance, notifications, and reconciliation remain unverified or deferred.

@@ -11,10 +11,10 @@ Phase 22 adds the additive inventory, procurement, fixed-asset, school-health, a
 - Operations architecture, security, module, roadmap, implementation, and verification documentation.
 - Fail-closed API boundary for `/api/v1/operations/`, `/api/v1/inventory/`, `/api/v1/assets/`, `/api/v1/clinic/`, and `/api/v1/facilities/`.
 
-## Blocked/deferred
+## Remaining/deferred
 
-Laravel operations services/controllers/policies, PostgreSQL execution, concurrent stock posting, procurement approvals, asset depreciation, restricted clinical workflows, private health audit delivery, facilities/maintenance runtime, finance/accounting integration, PDF/spreadsheet jobs, React/Flutter clients, browser verification, screenshots, and automated operations tests require unavailable dependencies/services.
+Full operations services/policies, concurrent stock posting, facilities/maintenance runtime, asset assignment/verification, private health disclosure delivery, finance/accounting integration, PDF/spreadsheet jobs, React/Flutter clients, browser verification, screenshots, and production operations tests remain deferred. The implemented clinic/health/medication/purchasing/stock/fixed-asset baseline is covered by `make acceptance` against a disposable PostgreSQL tenant.
 
 ## Decision
 
-**NO-GO for Phase 23.** The operations contracts are prepared, but runtime stock, asset, clinical, facility, financial, and reconciliation verification remain blocked.
+**NO-GO for full Phase 23 sign-off.** Runtime clinic/health/medication, purchase order, goods receipt, stock movement, balance projection, and fixed-asset registration/depreciation/disposal behavior is verified; facilities, private disclosure, financial posting, and reconciliation controls remain incomplete.

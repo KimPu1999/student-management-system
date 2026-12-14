@@ -11,8 +11,8 @@ final storageProvider = Provider<FlutterSecureStorage>((ref) => const FlutterSec
 final sessionProvider = StateNotifierProvider<SessionController, MobileSession?>((ref) => SessionController(ref.read(apiProvider), ref.read(storageProvider)));
 
 class Workspace {
-  final String id; final String name;
-  const Workspace({required this.id, required this.name});
+  final String id; final String name; final List<String> roles;
+  const Workspace({required this.id, required this.name, this.roles = const []});
 }
 
 class MobileSession {
@@ -25,13 +25,23 @@ class SessionController extends StateNotifier<MobileSession?> {
   final Dio dio; final FlutterSecureStorage storage;
   SessionController(this.dio, this.storage) : super(null);
 
-  Future<void> login(String email, String password) async {
+  Future<String?> login(String email, String password) async {
     final tokenResponse = await dio.post('/api/v1/auth/token', data: {'email': email, 'password': password, 'device_name': 'educore-mobile'});
-    final token = tokenResponse.data['data']['token'] as String;
+    if (tokenResponse.statusCode == 202 && tokenResponse.data['code'] == 'MFA_REQUIRED') return tokenResponse.data['data']['challenge_id'] as String;
+    await _completeLogin(tokenResponse.data['data']['token'] as String);
+    return null;
+  }
+
+  Future<void> verifyMfa(String challengeId, String code) async {
+    final response = await dio.post('/api/v1/auth/mfa/verify', data: {'challenge_id': challengeId, 'code': code});
+    await _completeLogin(response.data['data']['token'] as String);
+  }
+
+  Future<void> _completeLogin(String token) async {
     await storage.write(key: 'access_token', value: token);
     final me = await dio.get('/api/v1/auth/me', options: Options(headers: {'Authorization': 'Bearer $token'}));
     final data = me.data['data'] as Map<String, dynamic>;
-    final memberships = (data['memberships'] as List<dynamic>? ?? []).cast<Map<String, dynamic>>().map((item) => Workspace(id: item['id'] as String, name: item['name'] as String)).toList();
+    final memberships = (data['memberships'] as List<dynamic>? ?? []).map((raw) { final item = raw as Map<String, dynamic>; return Workspace(id: item['id'] as String, name: item['name'] as String, roles: (item['roles'] as List<dynamic>? ?? []).map((role) => role.toString()).toList()); }).toList();
     final selected = await storage.read(key: 'tenant_id');
     state = MobileSession(token: token, name: (data['user']['name'] as String?) ?? email, email: (data['user']['email'] as String?) ?? email, workspaces: memberships, workspaceId: selected);
   }
@@ -44,6 +54,7 @@ final routerProvider = Provider<GoRouter>((ref) => GoRouter(
   initialLocation: '/login',
   routes: [
     GoRoute(path: '/login', builder: (_, __) => const LoginPage()),
+    GoRoute(path: '/mfa', builder: (_, state) => MfaPage(challengeId: state.extra as String)),
     GoRoute(path: '/workspace-selection', builder: (_, __) => const WorkspaceSelectionPage()),
     GoRoute(path: '/student/home', builder: (_, __) => const StudentHomePage()),
     GoRoute(path: '/teacher/home', builder: (_, __) => const PortalHomePage(role: 'Teacher')),
@@ -79,7 +90,7 @@ class _LoginPageState extends ConsumerState<LoginPage> {
   Future<void> submit() async {
     if (!formKey.currentState!.validate()) return;
     setState(() { busy = true; error = null; });
-    try { await ref.read(sessionProvider.notifier).login(email.text.trim(), password.text); if (mounted) context.go('/workspace-selection'); }
+    try { final challenge = await ref.read(sessionProvider.notifier).login(email.text.trim(), password.text); if (mounted) context.go(challenge == null ? '/workspace-selection' : '/mfa', extra: challenge); }
     on DioException catch (exception) { setState(() => error = exception.response?.data?['message']?.toString() ?? 'Unable to connect to EDUCORE.'); }
     finally { if (mounted) setState(() => busy = false); }
   }
@@ -87,10 +98,29 @@ class _LoginPageState extends ConsumerState<LoginPage> {
   Widget build(BuildContext context) => Scaffold(body: SafeArea(child: Center(child: ConstrainedBox(constraints: const BoxConstraints(maxWidth: 430), child: Padding(padding: const EdgeInsets.all(24), child: Form(key: formKey, child: Column(mainAxisSize: MainAxisSize.min, children: [const Icon(Icons.school_outlined, size: 64), const SizedBox(height: 20), Text('EDUCORE', style: Theme.of(context).textTheme.headlineMedium), const SizedBox(height: 8), const Text('Secure sign in'), const SizedBox(height: 28), TextFormField(controller: email, keyboardType: TextInputType.emailAddress, decoration: const InputDecoration(labelText: 'Email address', border: OutlineInputBorder()), validator: (value) => value != null && value.contains('@') ? null : 'Enter a valid email address'), const SizedBox(height: 14), TextFormField(controller: password, obscureText: true, decoration: const InputDecoration(labelText: 'Password', border: OutlineInputBorder()), validator: (value) => value != null && value.length >= 8 ? null : 'Password must be at least 8 characters'), if (error != null) Padding(padding: const EdgeInsets.only(top: 14), child: Text(error!, style: TextStyle(color: Theme.of(context).colorScheme.error))), const SizedBox(height: 20), SizedBox(width: double.infinity, child: FilledButton(onPressed: busy ? null : submit, child: Text(busy ? 'Signing in…' : 'Sign in')))]))))));
 }
 
+class MfaPage extends ConsumerStatefulWidget {
+  final String challengeId;
+  const MfaPage({super.key, required this.challengeId});
+  @override ConsumerState<MfaPage> createState() => _MfaPageState();
+}
+
+class _MfaPageState extends ConsumerState<MfaPage> {
+  final code = TextEditingController(); bool busy = false; String? error;
+  @override void dispose() { code.dispose(); super.dispose(); }
+  Future<void> submit() async {
+    if (code.text.trim().length != 6) { setState(() => error = 'Enter the six-digit authenticator code.'); return; }
+    setState(() { busy = true; error = null; });
+    try { await ref.read(sessionProvider.notifier).verifyMfa(widget.challengeId, code.text.trim()); if (mounted) context.go('/workspace-selection'); }
+    on DioException catch (exception) { setState(() => error = exception.response?.data?['message']?.toString() ?? 'MFA verification failed.'); }
+    finally { if (mounted) setState(() => busy = false); }
+  }
+  @override Widget build(BuildContext context) => Scaffold(body: SafeArea(child: Center(child: ConstrainedBox(constraints: const BoxConstraints(maxWidth: 430), child: Padding(padding: const EdgeInsets.all(24), child: Column(mainAxisSize: MainAxisSize.min, children: [const Icon(Icons.security, size: 64), const SizedBox(height: 20), Text('Verify sign in', style: Theme.of(context).textTheme.headlineMedium), const SizedBox(height: 8), const Text('Enter the code from your authenticator app.'), const SizedBox(height: 24), TextField(controller: code, keyboardType: TextInputType.number, maxLength: 6, decoration: const InputDecoration(labelText: 'Authenticator code', border: OutlineInputBorder()), onSubmitted: (_) => submit()), if (error != null) Padding(padding: const EdgeInsets.only(top: 10), child: Text(error!, style: TextStyle(color: Theme.of(context).colorScheme.error))), const SizedBox(height: 16), SizedBox(width: double.infinity, child: FilledButton(onPressed: busy ? null : submit, child: Text(busy ? 'Verifying…' : 'Verify'))]))))));
+}
+
 class WorkspaceSelectionPage extends ConsumerWidget {
   const WorkspaceSelectionPage({super.key});
   @override
-  Widget build(BuildContext context, WidgetRef ref) { final session = ref.watch(sessionProvider); final workspaces = session?.workspaces ?? []; return Scaffold(appBar: AppBar(title: const Text('Choose workspace'), actions: [IconButton(onPressed: () { ref.read(sessionProvider.notifier).logout(); context.go('/login'); }, icon: const Icon(Icons.logout))]), body: workspaces.isEmpty ? const Center(child: Text('No authorized school workspace is available.')) : ListView(padding: const EdgeInsets.all(20), children: workspaces.map((workspace) => Card(child: ListTile(title: Text(workspace.name), trailing: const Icon(Icons.chevron_right), onTap: () async { await ref.read(sessionProvider.notifier).selectWorkspace(workspace); if (context.mounted) context.go('/student/home'); }))).toList()); }
+  Widget build(BuildContext context, WidgetRef ref) { final session = ref.watch(sessionProvider); final workspaces = session?.workspaces ?? []; const routes = {'student': '/student/home', 'teacher': '/teacher/home', 'guardian': '/guardian/home'}; return Scaffold(appBar: AppBar(title: const Text('Choose workspace'), actions: [IconButton(onPressed: () { ref.read(sessionProvider.notifier).logout(); context.go('/login'); }, icon: const Icon(Icons.logout))]), body: workspaces.isEmpty ? const Center(child: Text('No authorized school workspace is available.')) : ListView(padding: const EdgeInsets.all(20), children: workspaces.map((workspace) { final available = routes.keys.where((role) => workspace.roles.any((assigned) => assigned.contains(role))).toList(); if (available.isEmpty) available.add('student'); return Card(child: Column(children: [ListTile(title: Text(workspace.name), subtitle: Text(workspace.roles.isEmpty ? 'Authorized workspace' : workspace.roles.join(', '))), ...available.map((role) => ListTile(title: Text('Open ${role[0].toUpperCase()}${role.substring(1)} portal'), trailing: const Icon(Icons.chevron_right), onTap: () async { await ref.read(sessionProvider.notifier).selectWorkspace(workspace); if (context.mounted) context.go(routes[role]!); }))])); }).toList()); }
 }
 
 class StudentHomePage extends StatelessWidget {

@@ -11,10 +11,10 @@ Phase 21 adds the additive hostel and student-accommodation persistence/security
 - Hostel architecture, security, module, roadmap, implementation, and verification documentation.
 - Fail-closed API boundary for `/api/v1/hostel/`, `/api/v1/dormitories/`, `/api/v1/residencies/`, `/api/v1/roll-call/`, and `/api/v1/outpasses/`.
 
-## Blocked/deferred
+## Remaining/deferred
 
-Laravel hostel services/controllers/policies, PostgreSQL execution, transactional occupancy, guardian authorization, visitor/QR workflows, emergency/muster runtime, dining/maintenance workflows, billing/accounting integration, PDF/spreadsheet jobs, React/Flutter clients, browser verification, screenshots, and automated hostel tests require unavailable dependencies/services.
+Full hostel services/policies, visitor management, leave/outpass, maintenance, dining, notifications, reporting, React/Flutter clients, browser verification, screenshots, and production hostel tests remain deferred. The implemented allocation/roll-call/incident/guardian-handover/emergency-muster/fee baseline is covered by `make acceptance` against a disposable PostgreSQL tenant.
 
 ## Decision
 
-**NO-GO for Phase 22.** The hostel contracts are prepared, but runtime occupancy, safeguarding, attendance, financial, and reconciliation verification remain blocked.
+**NO-GO for full Phase 22 sign-off.** Runtime allocation, residency, roll-call, and incident persistence are verified; occupancy policy, safety escalation, operations, finance, and reconciliation controls remain incomplete.

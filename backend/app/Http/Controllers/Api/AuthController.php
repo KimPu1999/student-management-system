@@ -76,12 +76,24 @@ class AuthController
     public function me(): JsonResponse
     {
         $user = request()->user();
-        $memberships = \Illuminate\Support\Facades\DB::table('tenant_memberships')
+        $membershipRows = \Illuminate\Support\Facades\DB::table('tenant_memberships')
             ->join('tenants', 'tenants.id', '=', 'tenant_memberships.tenant_id')
+            ->leftJoin('user_role_assignments', function ($join): void {
+                $join->on('user_role_assignments.tenant_id', '=', 'tenant_memberships.tenant_id')
+                    ->on('user_role_assignments.user_id', '=', 'tenant_memberships.user_id')
+                    ->where('user_role_assignments.status', '=', 'active');
+            })
+            ->leftJoin('roles', function ($join): void {
+                $join->on('roles.id', '=', 'user_role_assignments.role_id')->where('roles.status', '=', 'active');
+            })
             ->where('tenant_memberships.user_id', $user->getAuthIdentifier())
             ->where('tenant_memberships.status', 'active')
             ->orderBy('tenants.name')
-            ->get(['tenants.id', 'tenants.name', 'tenants.slug']);
+            ->get(['tenants.id', 'tenants.name', 'tenants.slug', 'roles.slug as role_slug']);
+        $memberships = $membershipRows->groupBy('id')->map(function ($rows): array {
+            $membership = $rows->first();
+            return ['id' => $membership->id, 'name' => $membership->name, 'slug' => $membership->slug, 'roles' => $rows->pluck('role_slug')->filter()->unique()->values()->all()];
+        })->values();
         return response()->json(['success' => true, 'data' => ['user' => $user, 'memberships' => $memberships]]);
     }
 

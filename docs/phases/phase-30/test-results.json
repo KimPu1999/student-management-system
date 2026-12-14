@@ -1,12 +1,12 @@
 {
-  "generated_at":"2026-12-13",
+  "generated_at":"2026-12-14",
   "results":[
     {"name":"php-lint","status":"pass","evidence":"php -l backend/public/index.php"},
-    {"name":"backend-smoke","status":"blocked","evidence":"API server could not bind in sandbox"},
-    {"name":"frontend-typecheck-build","status":"blocked","evidence":"frontend/node_modules absent"},
-    {"name":"website-build","status":"blocked","evidence":"website/node_modules absent"},
+    {"name":"backend-smoke","status":"pass","evidence":"make check and disposable live HTTP health/readiness checks"},
+    {"name":"frontend-typecheck-build","status":"pass","evidence":"make build"},
+    {"name":"website-build","status":"pass","evidence":"make build; Next.js generated 26 routes"},
     {"name":"docker-compose-validation","status":"blocked","evidence":"docker unavailable"},
     {"name":"flutter-analysis-tests","status":"blocked","evidence":"flutter unavailable"},
-    {"name":"database-reconciliation","status":"blocked","evidence":"PostgreSQL service unavailable"}
+    {"name":"database-reconciliation","status":"pass","evidence":"disposable PostgreSQL migrations, workflow acceptance including guardian account/safeguarding, HR salary/tax/payroll, health/medication, transport, fixed assets, hostel, timetable, LMS quizzes/assignments, documents/discounts/scholarships/payments/refunds/transfers/analytics/communication/portal/admissions flows, and security acceptance"}
   ]
 }

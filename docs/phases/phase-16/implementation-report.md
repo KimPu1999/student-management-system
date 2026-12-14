@@ -11,10 +11,10 @@ Phase 16 adds the additive school-finance persistence and security contract over
 - Finance architecture, security, module, roadmap, implementation, and verification documentation.
 - Fail-closed API boundary for `/api/v1/finance/`, `/api/v1/fees/`, `/api/v1/invoices/`, `/api/v1/payments/`, and `/api/v1/receipts/`.
 
-## Blocked/deferred
+## Remaining/deferred
 
-Laravel finance services/controllers/policies, PostgreSQL execution, real payment providers/webhooks, private proof storage, PDF receipts, queue/notification workers, React/Flutter finance clients, CSV/XLSX jobs, browser verification, screenshots, and automated finance tests require unavailable dependencies/services.
+Full finance services/policies, real payment providers/webhooks, private proof storage, PDF receipts, queue/notification workers, React/Flutter finance clients, CSV/XLSX jobs, browser verification, screenshots, reconciliation, cashier/settlement controls, and production finance tests remain deferred. The implemented Laravel baseline is covered by `make acceptance` against a disposable PostgreSQL tenant.
 
 ## Decision
 
-**NO-GO for Phase 17.** The finance contracts are prepared, but runtime billing, payment verification, reconciliation, and document verification remain blocked.
+**NO-GO for full Phase 17 sign-off.** Runtime billing, discount/scholarship allocation, payment/refund journals, and invoice balance changes are verified; reconciliation, payment verification, and document/provider controls remain incomplete.

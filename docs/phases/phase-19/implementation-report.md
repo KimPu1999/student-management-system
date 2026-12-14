@@ -11,10 +11,10 @@ Phase 19 adds the additive physical and digital library persistence/security con
 - Library architecture, security, module, roadmap, implementation, and verification documentation.
 - Fail-closed API boundary for `/api/v1/library/`, `/api/v1/catalog/`, `/api/v1/circulation/`, and `/api/v1/digital-library/`.
 
-## Blocked/deferred
+## Remaining/deferred
 
-Laravel library services/controllers/policies, PostgreSQL execution, row-lock circulation, private digital delivery, barcode/QR scanning, license-provider integration, Phase 16/17 finance integration, PDF/spreadsheet jobs, React/Flutter clients, browser verification, screenshots, and automated library tests require unavailable dependencies/services.
+Full library services/policies, private digital delivery, barcode/QR scanning, license-provider integration, acquisitions, Phase 16/17 finance integration, PDF/spreadsheet jobs, React/Flutter clients, browser verification, screenshots, and production library tests remain deferred. The implemented circulation baseline is covered by `make acceptance` against a disposable PostgreSQL tenant.
 
 ## Decision
 
-**NO-GO for Phase 20.** The library contracts are prepared, but runtime catalog, circulation, digital entitlement, inventory, and reconciliation verification remain blocked.
+**NO-GO for full Phase 20 sign-off.** Runtime catalog circulation, renewal, reservation, fine assessment, and return state transitions are verified; digital entitlement, inventory, reconciliation, and provider controls remain incomplete.

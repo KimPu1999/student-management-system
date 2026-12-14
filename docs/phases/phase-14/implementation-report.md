@@ -11,10 +11,10 @@ Phase 14 adds the additive LMS persistence and security contract over the Phase 
 - LMS architecture, content/media, security, module, and roadmap documentation.
 - Fail-closed API boundary for `/api/v1/lms/`, `/api/v1/courses/`, `/api/v1/learning/`, and `/api/v1/course-enrollments/`.
 
-## Blocked/deferred
+## Remaining/deferred
 
-Laravel services/controllers/policies, PostgreSQL execution, media processing/private delivery, queues, rich-text and video clients, PDF/CSV/XLSX jobs, offline runtime, React/Flutter interfaces, browser verification, screenshots, and automated LMS tests require unavailable dependencies/services.
+The Laravel baseline now implements course/lesson/enrollment/progress operations and Phase 15 question-bank-backed quiz publication, attempts, answer evaluation, and result publication. Remaining work includes media processing/private delivery, queues, rich-text/video clients, PDF/CSV/XLSX jobs, offline runtime, React/Flutter interfaces, browser verification, screenshots, and automated LMS tests.
 
 ## Decision
 
-**NO-GO for Phase 15.** The LMS contracts are prepared, but runtime learning, media, progress, and synchronization verification remain blocked.
+**NO-GO for Phase 15.** Core learning and quiz assessment flows are runtime-verified, but media, offline, completion, and full assessment policy surfaces remain incomplete.

@@ -14,19 +14,22 @@ class ModuleController
     public function catalog(Request $request): JsonResponse
     {
         $tenantId = $request->attributes->get('tenant_id');
-        $groups = collect(config('modules.groups', []))->map(function (array $group) use ($tenantId): array {
+        $groups = collect(config('modules.groups', []))->map(function (array $group) use ($tenantId, $request): array {
             $group['items'] = collect($group['items'])->filter(fn (string $key): bool => $this->canView($key, $request))->map(function (string $key) use ($tenantId): array {
                 $definition = config("modules.modules.{$key}", ['title' => $key]);
                 $table = $definition['table'] ?? null;
+                $hasTable = (bool) ($table && Schema::hasTable($table));
+                $columns = $hasTable ? $this->safeColumns($table, $definition['columns'] ?? []) : [];
+                $fields = $hasTable ? $this->safeColumns($table, $definition['fields'] ?? []) : [];
                 $available = ($definition['kind'] ?? null) === 'dashboard'
-                    || ($table && Schema::hasTable($table));
+                    || ($hasTable && $columns !== []);
 
                 return [
                     'key' => $key,
                     'title' => $definition['title'] ?? $key,
                     'href' => "#module/{$key}",
                     'available' => $available,
-                    'read_only' => empty($definition['fields']),
+                    'read_only' => empty($fields),
                     'scope' => $tenantId,
                 ];
             })->values()->all();
@@ -51,6 +54,9 @@ class ModuleController
         $this->applyConfiguredFilters($query, $definition);
 
         $columns = $this->safeColumns($table, $definition['columns'] ?? []);
+        if ($columns === []) {
+            return $this->unavailable($definition, $table);
+        }
         $searchColumns = array_values(array_filter($columns, fn (string $column): bool => !in_array($column, ['id', 'tenant_id'], true)));
         if ($request->filled('q') && $searchColumns) {
             $term = trim((string) $request->string('q'));
@@ -121,7 +127,8 @@ class ModuleController
         }
 
         $values = $request->only($fields);
-        $request->validate(array_fill_keys($fields, ['nullable', 'string', 'max:10000']));
+        $request->validate($this->fieldRules($table, $fields, true));
+        $values = $this->normalizeValues($values, $table, $fields);
         $this->scopeValues($values, $definition, $request);
         $this->timestamps($values, $table, true);
 
@@ -171,7 +178,8 @@ class ModuleController
         }
 
         $values = $request->only($fields);
-        $request->validate(array_fill_keys($fields, ['sometimes', 'nullable', 'string', 'max:10000']));
+        $request->validate($this->fieldRules($table, $fields, false));
+        $values = $this->normalizeValues($values, $table, $fields);
         $query = DB::table($table);
         $this->scope($query, $definition, $request);
         $key = $definition['key'] ?? 'id';
@@ -222,6 +230,39 @@ class ModuleController
         return array_values(array_intersect($configured, $actual));
     }
 
+    private function fieldRules(string $table, array $fields, bool $creating): array
+    {
+        $rules = [];
+        foreach ($fields as $field) {
+            $type = Schema::getColumnType($table, $field);
+            $rules[$field] = array_merge($creating ? ['nullable'] : ['sometimes', 'nullable'], match ($type) {
+                'boolean' => ['boolean'],
+                'integer', 'bigint', 'smallint' => ['integer'],
+                'decimal', 'double', 'float', 'numeric' => ['numeric'],
+                'date' => ['date'],
+                'datetime', 'datetimetz', 'timestamp', 'timestamptz' => ['date'],
+                'json', 'jsonb' => ['nullable'],
+                'uuid' => ['uuid'],
+                default => ['string', 'max:10000'],
+            });
+        }
+        return $rules;
+    }
+
+    private function normalizeValues(array $values, string $table, array $fields): array
+    {
+        foreach ($fields as $field) {
+            if (!array_key_exists($field, $values) || $values[$field] === null || !in_array(Schema::getColumnType($table, $field), ['json', 'jsonb'], true)) continue;
+            if (!is_string($values[$field])) continue;
+            try {
+                $values[$field] = json_decode($values[$field], true, 512, JSON_THROW_ON_ERROR);
+            } catch (\JsonException) {
+                throw ValidationException::withMessages([$field => 'The field must contain valid JSON.']);
+            }
+        }
+        return $values;
+    }
+
     private function scope($query, array $definition, Request $request): void
     {
         if (($definition['global'] ?? false) === true) {
@@ -243,6 +284,9 @@ class ModuleController
         $table = $this->table($definition);
         if (($definition['global'] ?? false) !== true && Schema::hasColumn($table, 'tenant_id')) {
             $values['tenant_id'] = $request->attributes->get('tenant_id');
+        }
+        if (Schema::hasColumn($table, 'created_by') && !array_key_exists('created_by', $values)) {
+            $values['created_by'] = $request->user()->getAuthIdentifier();
         }
     }
 

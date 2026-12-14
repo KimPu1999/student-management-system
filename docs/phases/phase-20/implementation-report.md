@@ -11,10 +11,10 @@ Phase 20 adds the additive school-transport persistence and security contract ov
 - Transport architecture, security, module, roadmap, implementation, and verification documentation.
 - Fail-closed API boundary for `/api/v1/transport/`, `/api/v1/fleet/`, `/api/v1/routes/`, `/api/v1/trips/`, and `/api/v1/tracking/`.
 
-## Blocked/deferred
+## Remaining/deferred
 
-Laravel transport services/controllers/policies, PostgreSQL execution, transactional capacity and trip operations, GPS/device ingestion, maps/WebSockets, guardian handover runtime, billing/accounting integration, PDF/spreadsheet jobs, React/Flutter clients, browser verification, screenshots, and automated transport tests require unavailable dependencies/services.
+Full transport services/policies, realtime maps/provider integration, vehicle inspections, geofences, safety escalation, reporting, React/Flutter clients, browser verification, screenshots, and production transport tests remain deferred. The implemented assignment/dispatch/boarding/GPS/drop-off/guardian-handover/ETA/maintenance/fee baseline is covered by `make acceptance` against a disposable PostgreSQL tenant.
 
 ## Decision
 
-**NO-GO for Phase 21.** The transport contracts are prepared, but runtime safety, circulation, GPS, handover, financial, and reconciliation verification remain blocked.
+**NO-GO for full Phase 21 sign-off.** Runtime assignment, dispatch/manifests, boarding, GPS/latest-position, drop-off/guardian handover, ETA, maintenance, and fee billing are verified; realtime, safety, inspection, provider, and reconciliation controls remain incomplete.

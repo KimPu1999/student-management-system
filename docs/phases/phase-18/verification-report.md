@@ -6,11 +6,11 @@
 | HR/payroll table coverage | PASS | Requested HR, salary, payroll, payment, settlement, accounting-link, and job tables are present |
 | Payroll money/integrity markers | PASS | Exact numeric amounts, versioned salary records, input snapshots, unique payroll entries, payment references, and loan recovery keys are present |
 | PHP syntax | PASS | Existing PHP entrypoints remain valid after route-boundary update |
-| PostgreSQL execution | BLOCKED | PostgreSQL server unavailable |
-| Laravel HR/payroll runtime | BLOCKED | Laravel dependencies unavailable |
-| Payroll calculation and approval | BLOCKED | Runtime transaction and input services unavailable |
+| PostgreSQL execution | PASS | Disposable PostgreSQL cluster applied the HR/payroll contract through the additive migration |
+| Laravel HR/payroll runtime | PASS for baseline | `make acceptance` verifies attendance/leave, salary structure and benefit assignment, tax bracket calculation, payroll calculation, and payroll payment |
+| Payroll calculation and approval | PASS for baseline | Payroll run, employee entry, tax calculation, payment batch, and confirmed payment persist transactionally |
 | Salary payment/accounting integration | BLOCKED | Payment and accounting runtime services unavailable |
 | React/Flutter implementation | BLOCKED | Toolchains unavailable |
 | Browser verification/screenshots | BLOCKED | Browser tooling unavailable |
 
-No payroll calculation, payslip, salary payment, accounting posting, reconciliation result, or test pass is claimed as runtime-verified.
+The verified baseline does not claim full policy/approval chains, payslip rendering, final settlement, tax jurisdiction rules, or accounting reconciliation.

@@ -1,6 +1,6 @@
 # EDUCORE recovery report
 
-Date: 2026-12-13 (Asia/Yangon)
+Date: 2026-12-14 (Asia/Yangon)
 
 ## Executive result
 
@@ -19,11 +19,11 @@ No database reset, destructive migration, secret overwrite, or existing applicat
 | PostgreSQL | Passed for disposable verification | A new cluster at `/private/tmp/educore-pg-recovery` was started on a Unix socket/port 55432; existing databases were not modified. |
 | Admin account | Passed | `educore:admin` created an active verified administrator and workspace, then a second run preserved the password and reported idempotent verification. |
 | Admin login | Passed | Bearer-token login and Sanctum session-cookie login both returned 200; `/auth/me` returned the authenticated user and workspace membership. |
-| Protected dashboard | Passed for recovered core | Tenant-scoped dashboard returned 200 with live student/branch counts and explicit nulls for not-yet-migrated modules. |
+| Protected dashboard | Passed for recovered core | Tenant-scoped dashboard returned 200 with live student/branch counts, attendance rate, academic performance, notification/calendar data, examination sessions, enrollment trend, finance trend, and explicit nulls for unavailable modules. |
 | Public website | Passed | `npm run build --prefix website` generated 26 routes, including login, email verification, MFA, password recovery, public content collections, online admissions, and dynamic CMS pages. |
 | API-backed CRUD | Passed for recovered core | Student list/create/update/archive and cross-tenant denial passed; public contact returned 201 against disposable PostgreSQL. |
 | Enterprise module baseline | Passed for integrated baseline | Additive migration applied the existing phase SQL contracts; whitelisted module catalog/API and admin navigation expose real tables with tenant scoping. |
-| Cross-module acceptance workflow | Passed on disposable tenant | `make acceptance` exercises real branch, teacher/guardian/student setup, academics, enrollment, attendance, examination/result, LMS course/lesson, finance/accounting, CMS, public admissions, unauthorized access, logout, token revocation, and tenant isolation. |
+| Cross-module acceptance workflow | Passed on disposable tenant | `make acceptance` exercises real branch, teacher/guardian/student setup, guardian relationship approval/history/access grants/account link and safeguarding, HR attendance/leave/salary/tax/payroll, clinic visit/health profile/medication, transport assignment/trip dispatch/boarding/GPS/drop-off/handover/ETA/maintenance/fees, inventory purchase order/goods receipt/stock movement/balance projection, fixed asset registration/depreciation/disposal, library borrow/renew/return/reservation/fine assessment, hostel allocation/roll-call/incident/handover/emergency muster/fees, academics/timetable, enrollment, attendance, examination/result, transcript/certificate issuance, LMS course/lesson/enrollment/progress and quiz publication/attempt/evaluation/result publication, assignment publication/submission/evaluation, invoice/discount/scholarship/payment/refund/accounting report with balanced journals and report totals, student transfer request/approval, dashboard/executive analytics, CMS, announcement publication, notification inbox/read state, announcement acknowledgement, direct messaging/retrieval, moderation report/evidence, queued notification campaign, portal overview/service request, public admissions, admission review/approval/student conversion, unauthorized access, logout, token revocation, and tenant isolation. |
 | MFA/security acceptance | Passed on disposable account | `make security-acceptance` exercises TOTP setup/confirmation, MFA-required mobile login, challenge verification, security/profile/login-history APIs, and cleanup. |
 | RBAC boundary | Passed on disposable tenant | Super Administrator access succeeds; a tenant member without a role is denied with `PERMISSION_DENIED` HTTP 403. |
 | Phase 01–30 | Partially implemented | [phase-30-actual-audit.md](./phase-30-actual-audit.md) distinguishes runtime-verified baselines from incomplete domain workflows. |
@@ -38,7 +38,17 @@ No database reset, destructive migration, secret overwrite, or existing applicat
 - Added tenant-scoped student CRUD and API-backed dashboard metrics with an explicit `X-Tenant-Id` membership check.
 - Added a data-preserving additive migration that applies the repository’s existing Phase 01–27 SQL contracts without resetting data; repaired three source-contract defects that prevented migration (guardian constraint closure, attendance policy uniqueness, and missing timestamp columns used by indexes).
 - Added a whitelist-driven module catalog/API and an authenticated responsive admin shell covering the enterprise navigation groups. Module writes are tenant-scoped and archive rather than delete where the table supports status.
-- Added explicit transactional workflow endpoints for academic setup, enrollment, attendance marking, examination registration, result/GPA calculation, invoices, payments/receipts/double-entry journals, CMS publication, and public admissions.
+- Added server-side module pagination, sorting, status filtering, tenant-scoped CSV export, and visible unavailable/read-only states in the admin workspace.
+- Added explicit transactional workflow endpoints for academic setup, enrollment, attendance marking, examination registration, result/GPA calculation, invoices, payments/receipts/double-entry journals, CMS publication, public admissions, and admission review/approval/student conversion.
+- Added explicit transactional workflow endpoints for employee attendance/leave, salary structure/benefit assignment, payroll tax policy calculation, payroll calculation/payment, health profiles/medication authorization/administration, timetable drafting/publication/lesson occurrences, fixed-asset registration/depreciation/disposal, clinic visits/incidents, transport route/subscription/assignment/trip dispatch/boarding/GPS/drop-off/guardian handover/ETA/maintenance/fee billing, inventory purchase orders/goods receipts/stock movements/balance projections, library borrow/renew/return/reservation/fine assessment, and hostel bed allocation/roll-call/incident/guardian handover/emergency muster/fee billing.
+- Extended the authenticated guardian workflow with workspace-user account linking and safeguarding records for custody authority, access restrictions, and branch-scoped pickup authorizations; consent versioning, document verification, and full parent portal workflows remain deferred.
+- Added question-bank-backed LMS quiz publication, student attempts, answer submission, answer-key evaluation, and result publication with tenant-scoped persistence.
+- Added explicit communication and portal workflows for announcement publication, tenant recipient materialization, notification inbox/read state, announcement acknowledgement, direct messages, moderation evidence, queued notification campaigns, portal overview/access events, and portal service requests; recipient and notification writes honor the database idempotency constraints.
+- Added LMS enrollment/progress and assignment publication/submission/evaluation workflows, plus transcript generation and certificate issuance with sequence-safe numbers and hashed verification tokens.
+- Added student transfer approval and refund request/approval workflows; approved refunds restore invoice balances and post balanced reversal journals.
+- Added transactional finance discount application and scholarship award/allocation workflows; both recalculate invoice totals/balances and are covered by disposable acceptance assertions.
+- Added tenant-scoped executive analytics over transactional tables with privacy scope, deterministic risk insights, and explicit external-provider state.
+- Added direct conversation/message send and retrieval with active tenant-member checks, client idempotency, ordered sequences, and read cursors.
 - Added role-aware tenant middleware and idempotent Super Administrator provisioning; unprivileged tenant members are denied on module/workflow routes.
 - Added explicit profile/password, signed email-verification, TOTP MFA, recovery-code, login-history, challenge, and session-management APIs plus authenticated admin Profile/Security views.
 - Added Sanctum session login for the web app and a separate bearer-token endpoint for mobile clients.
@@ -47,7 +57,7 @@ No database reset, destructive migration, secret overwrite, or existing applicat
 - Added reusable public-site navigation and About, Schools, Academics, Admissions, Contact, portal, Privacy, and Terms routes.
 - Added public Courses, News, Events, Announcements, FAQ, online application, and dynamic published-CMS routes backed by Laravel public APIs.
 - Replaced the mobile placeholder navigation with secure-token login, `/auth/me` workspace discovery, secure storage, workspace selection, logout, and student portal shell flows using the existing Flutter dependencies.
-- Extended the mobile shell with selected-tenant persistence, live module-backed portal cards for student/teacher/guardian flows, profile/settings routes, and secure logout. Flutter compilation remains unavailable here.
+- Extended the mobile shell with selected-tenant persistence, live module-backed portal cards for student/teacher/guardian flows, MFA challenge handling, role-aware portal routing, profile/settings routes, and secure logout. Flutter compilation remains unavailable here.
 - Added Composer lock/vendor recovery, framework-table/core-domain migrations, disposable PostgreSQL verification, and a real Laravel-kernel smoke suite.
 - Fixed UUID Sanctum token relationships and trusted tenant assignment for student/branch writes.
 
