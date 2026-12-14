@@ -3,7 +3,7 @@
 import Link from 'next/link';
 import { useEffect, useState } from 'react';
 
-const apiBase = process.env.NEXT_PUBLIC_API_URL || 'http://127.0.0.1:8000';
+const apiBase = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000';
 
 export default function VerifyEmail() {
   const [message, setMessage] = useState('Verifying your email link…');

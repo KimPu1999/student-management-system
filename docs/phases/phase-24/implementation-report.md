@@ -9,12 +9,13 @@ Phase 24 adds the additive unified portal presentation-layer contract over Phase
 - `backend/database/phase-24-portals.sql` with 18 portal-specific preference, dashboard, workspace, service-request, audit, and export tables.
 - `backend/database/phase-24-permission-catalog.sql` with workspace, dashboard, child-context, preference, service-request, feedback, audit, and export permissions.
 - Portal architecture, security, module, roadmap, implementation, and verification documentation.
-- Fail-closed API boundary for `/api/v1/portal/`, `/api/v1/student-portal/`, `/api/v1/teacher-portal/`, `/api/v1/guardian-portal/`, and `/api/v1/employee-portal/`.
+- Authenticated Laravel portal account-link, identity-scoped overview/resource, access-event, service-request, notification, and announcement acknowledgement routes; portal overview and resources enforce explicit student/teacher/guardian role boundaries while retaining tenant membership checks.
+- The Flutter and Next.js portal entry points consume the same token/MFA and identity-scoped portal contracts; the admin navigation exposes the portal-backed communication/service surfaces.
 
-## Blocked/deferred
+## Deferred
 
-Laravel portal context/bootstrap services/controllers/policies, PostgreSQL execution, canonical module aggregation, React/Flutter clients, WebSocket/notification projection, browser verification, screenshots, performance/security verification, and automated portal tests require unavailable dependencies/services.
+Complete child-context switching, dashboard layout/preferences, exports, WebSocket/provider delivery, browser verification, screenshots, performance/security verification, and full portal client surfaces remain deferred; the implemented summary/resource reads cover linked student, teacher, and guardian identities.
 
 ## Decision
 
-**NO-GO for Phase 25.** The portal contracts are prepared, but runtime context switching, authorization, aggregation, client, and verification gates remain blocked.
+**PARTIAL / runtime-verified baseline.** Portal authorization and service-request/access-event persistence are verified on disposable PostgreSQL; domain aggregation and production client/provider gates remain open.

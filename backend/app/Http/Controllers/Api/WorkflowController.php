@@ -191,6 +191,116 @@ class WorkflowController
         return response()->json(['success' => true, 'message' => 'Guardian relationship and access grants saved.', 'data' => $result], 201);
     }
 
+    public function createGuardianConsentTemplate(Request $request): JsonResponse
+    {
+        $tenantId = $this->tenant($request);
+        abort_unless(Schema::hasTable('consent_template_versions'), 503, 'Guardian consent templates are not configured.');
+        $data = $request->validate([
+            'consent_type' => ['required', 'string', 'max:80'],
+            'content' => ['required', 'array'],
+            'version' => ['nullable', 'integer', 'min:1'],
+            'status' => ['sometimes', Rule::in(['draft', 'published'])],
+        ]);
+        $latest = (int) DB::table('consent_template_versions')->where('tenant_id', $tenantId)->where('consent_type', $data['consent_type'])->max('version');
+        $version = (int) ($data['version'] ?? ($latest + 1));
+        abort_if($version <= $latest && !DB::table('consent_template_versions')->where('tenant_id', $tenantId)->where('consent_type', $data['consent_type'])->where('version', $version)->exists(), 422, 'Consent template versions must increase sequentially.');
+        $status = $data['status'] ?? 'draft';
+        $template = $this->ensure('consent_template_versions', ['tenant_id' => $tenantId, 'consent_type' => $data['consent_type'], 'version' => $version], [
+            'content' => json_encode($data['content'], JSON_THROW_ON_ERROR),
+            'status' => $status,
+            'published_at' => $status === 'published' ? now() : null,
+        ]);
+        if ($template->status !== $status || ($status === 'published' && empty($template->published_at))) {
+            DB::table('consent_template_versions')->where('id', $template->id)->update(['status' => $status, 'published_at' => $status === 'published' ? now() : null]);
+            $template = DB::table('consent_template_versions')->where('id', $template->id)->first();
+        }
+        return response()->json(['success' => true, 'message' => 'Guardian consent template version saved.', 'data' => ['template' => $template]], 201);
+    }
+
+    public function recordGuardianConsent(Request $request): JsonResponse
+    {
+        $tenantId = $this->tenant($request);
+        abort_unless(Schema::hasTable('guardian_consents'), 503, 'Guardian consents are not configured.');
+        $data = $request->validate([
+            'student_id' => ['required', 'uuid'],
+            'guardian_id' => ['required', 'uuid'],
+            'consent_type' => ['required', 'string', 'max:80'],
+            'template_version_id' => ['nullable', 'uuid', 'required_if:decision,grant'],
+            'consent_id' => ['nullable', 'uuid', 'required_if:decision,withdraw'],
+            'decision' => ['required', Rule::in(['grant', 'withdraw'])],
+        ]);
+        $this->tenantRecord('students', $data['student_id'], $tenantId);
+        $this->tenantRecord('guardians', $data['guardian_id'], $tenantId);
+        abort_unless(DB::table('student_guardians')->where('tenant_id', $tenantId)->where('student_id', $data['student_id'])->where('guardian_id', $data['guardian_id'])->where('verification_status', 'approved')->exists(), 422, 'An approved guardian relationship is required for consent records.');
+        $actorId = (string) $request->user()->getAuthIdentifier();
+
+        if ($data['decision'] === 'grant') {
+            $template = DB::table('consent_template_versions')->where('tenant_id', $tenantId)->where('id', $data['template_version_id'])->where('consent_type', $data['consent_type'])->where('status', 'published')->first();
+            abort_if(!$template, 422, 'A published consent template version is required.');
+            $consent = DB::transaction(function () use ($data, $tenantId, $actorId, $template): object {
+                DB::table('guardian_consents')->where('tenant_id', $tenantId)->where('guardian_id', $data['guardian_id'])->where('student_id', $data['student_id'])->where('consent_type', $data['consent_type'])->where('status', 'granted')->update(['status' => 'withdrawn', 'withdrawn_at' => now()]);
+                $id = $this->insert('guardian_consents', ['guardian_id' => $data['guardian_id'], 'student_id' => $data['student_id'], 'tenant_id' => $tenantId, 'template_version_id' => $template->id, 'consent_type' => $data['consent_type'], 'status' => 'granted', 'granted_at' => now(), 'withdrawn_at' => null]);
+                $this->insert('audit_logs', ['tenant_id' => $tenantId, 'user_id' => $actorId, 'action' => 'guardian.consent.granted', 'subject_type' => 'guardian_consent', 'subject_id' => $id, 'metadata' => json_encode(['student_id' => $data['student_id'], 'guardian_id' => $data['guardian_id'], 'template_version_id' => $template->id], JSON_THROW_ON_ERROR)]);
+                return DB::table('guardian_consents')->where('id', $id)->first();
+            });
+            return response()->json(['success' => true, 'message' => 'Guardian consent recorded against the published template version.', 'data' => ['consent' => $consent]], 201);
+        }
+
+        $consent = DB::table('guardian_consents')->where('tenant_id', $tenantId)->where('id', $data['consent_id'])->where('guardian_id', $data['guardian_id'])->where('student_id', $data['student_id'])->where('status', 'granted')->first();
+        abort_if(!$consent, 404, 'Active guardian consent not found.');
+        DB::transaction(function () use ($consent, $tenantId, $actorId): void {
+            DB::table('guardian_consents')->where('id', $consent->id)->update(['status' => 'withdrawn', 'withdrawn_at' => now()]);
+            $this->insert('audit_logs', ['tenant_id' => $tenantId, 'user_id' => $actorId, 'action' => 'guardian.consent.withdrawn', 'subject_type' => 'guardian_consent', 'subject_id' => $consent->id, 'metadata' => json_encode([], JSON_THROW_ON_ERROR)]);
+        });
+        return response()->json(['success' => true, 'message' => 'Guardian consent withdrawn.', 'data' => ['consent' => DB::table('guardian_consents')->where('id', $consent->id)->first()]], 200);
+    }
+
+    public function addStudentDocument(Request $request): JsonResponse
+    {
+        $tenantId = $this->tenant($request);
+        abort_unless(Schema::hasTable('student_documents'), 503, 'Student documents are not configured.');
+        $data = $request->validate(['student_id' => ['required', 'uuid'], 'document_type' => ['required', 'string', 'max:80'], 'storage_path' => ['required', 'string', 'max:1000'], 'original_name' => ['required', 'string', 'max:255'], 'mime_type' => ['required', 'string', 'max:120'], 'byte_size' => ['required', 'integer', 'min:0']]);
+        $this->tenantRecord('students', $data['student_id'], $tenantId);
+        $document = $this->ensure('student_documents', ['tenant_id' => $tenantId, 'student_id' => $data['student_id'], 'document_type' => $data['document_type'], 'storage_path' => $data['storage_path']], ['original_name' => $data['original_name'], 'mime_type' => $data['mime_type'], 'byte_size' => $data['byte_size'], 'verification_status' => 'pending']);
+        return response()->json(['success' => true, 'message' => 'Student document registered for verification.', 'data' => ['document' => $document]], 201);
+    }
+
+    public function reviewStudentDocument(Request $request): JsonResponse
+    {
+        $tenantId = $this->tenant($request);
+        $data = $request->validate(['document_id' => ['required', 'uuid'], 'decision' => ['required', Rule::in(['approved', 'rejected'])], 'reason' => ['nullable', 'string', 'max:2000']]);
+        $document = $this->tenantRecord('student_documents', $data['document_id'], $tenantId);
+        $actorId = (string) $request->user()->getAuthIdentifier();
+        DB::transaction(function () use ($data, $document, $tenantId, $actorId): void {
+            DB::table('student_documents')->where('tenant_id', $tenantId)->where('id', $document->id)->update(['verification_status' => $data['decision'] === 'approved' ? 'verified' : 'rejected']);
+            $this->insert('audit_logs', ['tenant_id' => $tenantId, 'user_id' => $actorId, 'action' => 'student.document.' . $data['decision'], 'subject_type' => 'student_document', 'subject_id' => $document->id, 'metadata' => json_encode(['reason' => $data['reason'] ?? null], JSON_THROW_ON_ERROR)]);
+        });
+        return response()->json(['success' => true, 'message' => 'Student document verification recorded.', 'data' => ['document' => DB::table('student_documents')->where('id', $document->id)->first()]], 200);
+    }
+
+    public function addGuardianDocument(Request $request): JsonResponse
+    {
+        $tenantId = $this->tenant($request);
+        abort_unless(Schema::hasTable('guardian_documents'), 503, 'Guardian documents are not configured.');
+        $data = $request->validate(['guardian_id' => ['required', 'uuid'], 'document_type' => ['required', 'string', 'max:80'], 'storage_path' => ['required', 'string', 'max:1000'], 'original_name' => ['required', 'string', 'max:255'], 'mime_type' => ['required', 'string', 'max:120'], 'byte_size' => ['required', 'integer', 'min:0'], 'expires_on' => ['nullable', 'date']]);
+        $this->tenantRecord('guardians', $data['guardian_id'], $tenantId);
+        $document = $this->ensure('guardian_documents', ['tenant_id' => $tenantId, 'guardian_id' => $data['guardian_id'], 'document_type' => $data['document_type'], 'storage_path' => $data['storage_path']], ['original_name' => $data['original_name'], 'mime_type' => $data['mime_type'], 'byte_size' => $data['byte_size'], 'verification_status' => 'pending', 'expires_on' => $data['expires_on'] ?? null]);
+        return response()->json(['success' => true, 'message' => 'Guardian document registered for verification.', 'data' => ['document' => $document]], 201);
+    }
+
+    public function reviewGuardianDocument(Request $request): JsonResponse
+    {
+        $tenantId = $this->tenant($request);
+        $data = $request->validate(['document_id' => ['required', 'uuid'], 'decision' => ['required', Rule::in(['approved', 'rejected'])], 'reason' => ['nullable', 'string', 'max:2000']]);
+        $document = $this->tenantRecord('guardian_documents', $data['document_id'], $tenantId);
+        $actorId = (string) $request->user()->getAuthIdentifier();
+        DB::transaction(function () use ($data, $document, $tenantId, $actorId): void {
+            DB::table('guardian_documents')->where('tenant_id', $tenantId)->where('id', $document->id)->update(['verification_status' => $data['decision'] === 'approved' ? 'verified' : 'rejected']);
+            $this->insert('audit_logs', ['tenant_id' => $tenantId, 'user_id' => $actorId, 'action' => 'guardian.document.' . $data['decision'], 'subject_type' => 'guardian_document', 'subject_id' => $document->id, 'metadata' => json_encode(['reason' => $data['reason'] ?? null], JSON_THROW_ON_ERROR)]);
+        });
+        return response()->json(['success' => true, 'message' => 'Guardian document verification recorded.', 'data' => ['document' => DB::table('guardian_documents')->where('id', $document->id)->first()]], 200);
+    }
+
     public function recordGuardianSafeguarding(Request $request): JsonResponse
     {
         $tenantId = $this->tenant($request);
@@ -302,6 +412,125 @@ class WorkflowController
         return response()->json(['success' => true, 'message' => 'Attendance recorded.', 'data' => ['record' => $record]], 201);
     }
 
+    public function requestAttendanceCorrection(Request $request): JsonResponse
+    {
+        $tenantId = $this->tenant($request);
+        $data = $request->validate([
+            'student_record_id' => ['nullable', 'uuid', 'required_without:employee_record_id'],
+            'employee_record_id' => ['nullable', 'uuid', 'required_without:student_record_id'],
+            'proposed_status' => ['required', Rule::in(['unmarked', 'present', 'absent', 'late', 'excused', 'on_leave', 'half_day', 'leave'])],
+            'attendance_credit' => ['nullable', 'numeric', 'min:0', 'max:1'],
+            'reason' => ['required', 'string', 'max:5000'],
+        ]);
+        abort_if((bool) ($data['student_record_id'] ?? null) === (bool) ($data['employee_record_id'] ?? null), 422, 'Exactly one attendance record is required.');
+        $studentRecord = !empty($data['student_record_id']) ? $this->tenantRecord('student_attendance_records', $data['student_record_id'], $tenantId) : null;
+        $employeeRecord = !empty($data['employee_record_id']) ? $this->tenantRecord('employee_attendance_records', $data['employee_record_id'], $tenantId) : null;
+        $record = $studentRecord ?? $employeeRecord;
+        if ($studentRecord) abort_if($data['proposed_status'] === 'leave', 422, 'Student attendance uses on_leave rather than leave.');
+        if ($employeeRecord) abort_if(in_array($data['proposed_status'], ['on_leave', 'half_day', 'excused'], true), 422, 'The proposed employee attendance status is invalid.');
+        abort_if($record->locked_at !== null, 409, 'The attendance record is locked and cannot be corrected.');
+        $original = ['status' => $record->status, 'attendance_credit' => $studentRecord ? $record->attendance_credit : null, 'approval_status' => $record->approval_status];
+        $proposed = ['status' => $data['proposed_status'], 'attendance_credit' => $studentRecord ? ($data['attendance_credit'] ?? match ($data['proposed_status']) { 'present' => 1, 'late', 'half_day' => 0.5, default => 0 }) : null];
+        $correctionId = $this->insert('attendance_correction_requests', [
+            'tenant_id' => $tenantId,
+            'student_record_id' => $data['student_record_id'] ?? null,
+            'employee_record_id' => $data['employee_record_id'] ?? null,
+            'requested_by' => $request->user()->getAuthIdentifier(),
+            'original_value' => json_encode($original, JSON_THROW_ON_ERROR),
+            'proposed_value' => json_encode($proposed, JSON_THROW_ON_ERROR),
+            'reason' => $data['reason'],
+            'status' => 'pending',
+        ]);
+        return response()->json(['success' => true, 'message' => 'Attendance correction submitted for review.', 'data' => ['request' => DB::table('attendance_correction_requests')->where('id', $correctionId)->first()]], 201);
+    }
+
+    public function reviewAttendanceCorrection(Request $request): JsonResponse
+    {
+        $tenantId = $this->tenant($request);
+        $data = $request->validate([
+            'correction_request_id' => ['required', 'uuid'],
+            'decision' => ['required', Rule::in(['approved', 'rejected'])],
+            'reason' => ['nullable', 'string', 'max:5000'],
+        ]);
+        $correction = $this->tenantRecord('attendance_correction_requests', $data['correction_request_id'], $tenantId);
+        abort_if($correction->status !== 'pending', 409, 'Only pending attendance corrections can be reviewed.');
+        $proposed = is_array($correction->proposed_value) ? $correction->proposed_value : json_decode((string) $correction->proposed_value, true, 512, JSON_THROW_ON_ERROR);
+        $result = DB::transaction(function () use ($correction, $data, $tenantId, $proposed, $request): array {
+            $userId = (string) $request->user()->getAuthIdentifier();
+            $approved = $data['decision'] === 'approved';
+            if ($approved) {
+                $values = ['status' => $proposed['status'], 'approval_status' => 'approved', 'updated_at' => now()];
+                if ($correction->student_record_id) $values['attendance_credit'] = $proposed['attendance_credit'] ?? 0;
+                $table = $correction->student_record_id ? 'student_attendance_records' : 'employee_attendance_records';
+                $recordId = $correction->student_record_id ?: $correction->employee_record_id;
+                $record = DB::table($table)->where('tenant_id', $tenantId)->where('id', $recordId)->lockForUpdate()->first();
+                abort_if(!$record || $record->locked_at !== null, 409, 'The attendance record is locked or unavailable.');
+                DB::table($table)->where('tenant_id', $tenantId)->where('id', $recordId)->update($values);
+                $this->insert('attendance_record_revisions', [
+                    'tenant_id' => $tenantId,
+                    'student_record_id' => $correction->student_record_id,
+                    'employee_record_id' => $correction->employee_record_id,
+                    'correction_request_id' => $correction->id,
+                    'before_value' => json_encode(['status' => $record->status, 'attendance_credit' => $record->attendance_credit ?? null], JSON_THROW_ON_ERROR),
+                    'after_value' => json_encode($proposed, JSON_THROW_ON_ERROR),
+                    'changed_by' => $userId,
+                ]);
+            }
+            DB::table('attendance_correction_requests')->where('id', $correction->id)->update(['status' => $data['decision'], 'reviewed_by' => $userId, 'reviewed_at' => now()]);
+            return ['request' => DB::table('attendance_correction_requests')->where('id', $correction->id)->first()];
+        });
+        return response()->json(['success' => true, 'message' => "Attendance correction {$data['decision']}.", 'data' => $result]);
+    }
+
+    public function lockAttendance(Request $request): JsonResponse
+    {
+        $tenantId = $this->tenant($request);
+        $data = $request->validate([
+            'scope_type' => ['required', Rule::in(['session', 'student_record', 'employee_record', 'service_date'])],
+            'scope_reference' => ['nullable', 'uuid'],
+            'service_date' => ['nullable', 'date'],
+            'reason' => ['required', 'string', 'max:5000'],
+        ]);
+        if (in_array($data['scope_type'], ['session', 'student_record', 'employee_record'], true)) abort_if(empty($data['scope_reference']), 422, 'A scope reference is required.');
+        if ($data['scope_type'] === 'service_date') abort_if(empty($data['service_date']), 422, 'A service date is required.');
+        $result = DB::transaction(function () use ($data, $tenantId, $request): array {
+            $lockId = $this->insert('attendance_locks', ['tenant_id' => $tenantId, 'scope_type' => $data['scope_type'], 'scope_reference' => $data['scope_reference'] ?? null, 'service_date' => $data['service_date'] ?? null, 'locked_by' => $request->user()->getAuthIdentifier(), 'reason' => $data['reason']]);
+            if ($data['scope_type'] === 'session') {
+                $session = $this->tenantRecord('attendance_sessions', $data['scope_reference'], $tenantId);
+                DB::table('attendance_sessions')->where('id', $session->id)->update(['locked_at' => now(), 'status' => 'locked']);
+                DB::table('student_attendance_records')->where('tenant_id', $tenantId)->where('session_id', $session->id)->update(['locked_at' => now(), 'updated_at' => now()]);
+            } elseif ($data['scope_type'] === 'student_record') {
+                $this->tenantRecord('student_attendance_records', $data['scope_reference'], $tenantId);
+                DB::table('student_attendance_records')->where('tenant_id', $tenantId)->where('id', $data['scope_reference'])->update(['locked_at' => now(), 'updated_at' => now()]);
+            } elseif ($data['scope_type'] === 'employee_record') {
+                $this->tenantRecord('employee_attendance_records', $data['scope_reference'], $tenantId);
+                DB::table('employee_attendance_records')->where('tenant_id', $tenantId)->where('id', $data['scope_reference'])->update(['locked_at' => now(), 'updated_at' => now()]);
+            } else {
+                DB::table('student_attendance_records')->where('tenant_id', $tenantId)->whereDate('service_date', $data['service_date'])->update(['locked_at' => now(), 'updated_at' => now()]);
+                DB::table('employee_attendance_records')->where('tenant_id', $tenantId)->whereDate('service_date', $data['service_date'])->update(['locked_at' => now(), 'updated_at' => now()]);
+            }
+            return ['lock' => DB::table('attendance_locks')->where('id', $lockId)->first()];
+        });
+        return response()->json(['success' => true, 'message' => 'Attendance scope locked.', 'data' => $result], 201);
+    }
+
+    public function recordAttendanceAnomaly(Request $request): JsonResponse
+    {
+        $tenantId = $this->tenant($request);
+        $data = $request->validate([
+            'student_record_id' => ['nullable', 'uuid', 'required_without_all:employee_record_id,scan_event_id'],
+            'employee_record_id' => ['nullable', 'uuid', 'required_without_all:student_record_id,scan_event_id'],
+            'scan_event_id' => ['nullable', 'uuid', 'required_without_all:student_record_id,employee_record_id'],
+            'anomaly_type' => ['required', 'string', 'max:60'],
+            'assigned_to' => ['nullable', 'uuid'],
+        ]);
+        $references = array_filter([$data['student_record_id'] ?? null, $data['employee_record_id'] ?? null, $data['scan_event_id'] ?? null]);
+        abort_if(count($references) !== 1, 422, 'Exactly one attendance anomaly source is required.');
+        foreach ([['student_attendance_records', 'student_record_id'], ['employee_attendance_records', 'employee_record_id'], ['attendance_scan_events', 'scan_event_id']] as [$table, $key]) if (!empty($data[$key])) $this->tenantRecord($table, $data[$key], $tenantId);
+        $id = $this->insert('attendance_anomalies', ['tenant_id' => $tenantId, 'student_record_id' => $data['student_record_id'] ?? null, 'employee_record_id' => $data['employee_record_id'] ?? null, 'scan_event_id' => $data['scan_event_id'] ?? null, 'anomaly_type' => $data['anomaly_type'], 'status' => 'open', 'assigned_to' => $data['assigned_to'] ?? null]);
+        return response()->json(['success' => true, 'message' => 'Attendance anomaly recorded.', 'data' => ['anomaly' => DB::table('attendance_anomalies')->where('id', $id)->first()]], 201);
+    }
+
     public function createExamination(Request $request): JsonResponse
     {
         $tenantId = $this->tenant($request);
@@ -329,6 +558,286 @@ class WorkflowController
         });
 
         return response()->json(['success' => true, 'message' => 'Examination and registration saved.', 'data' => $this->ids($result)], 201);
+    }
+
+    public function reviewExaminationEligibility(Request $request): JsonResponse
+    {
+        $tenantId = $this->tenant($request);
+        $data = $request->validate(['registration_id' => ['required', 'uuid'], 'outcome' => ['required', Rule::in(['eligible', 'ineligible'])], 'reason' => ['nullable', 'string', 'max:1000']]);
+        $registration = $this->tenantRecord('examination_registrations', $data['registration_id'], $tenantId);
+        $reviewId = $this->insert('examination_eligibility_reviews', ['tenant_id' => $tenantId, 'registration_id' => $registration->id, 'outcome' => $data['outcome'], 'policy_version' => json_encode(['version' => 1], JSON_THROW_ON_ERROR), 'reason' => $data['reason'] ?? null, 'reviewed_by' => $request->user()->getAuthIdentifier(), 'created_at' => now()]);
+        DB::table('examination_registrations')->where('id', $registration->id)->update(['eligibility_status' => $data['outcome'], 'status' => $data['outcome'] === 'eligible' ? 'registered' : 'blocked']);
+        return response()->json(['success' => true, 'message' => 'Examination eligibility reviewed.', 'data' => ['review_id' => $reviewId, 'registration' => DB::table('examination_registrations')->where('id', $registration->id)->first()]], 201);
+    }
+
+    public function recordExaminationAccommodation(Request $request): JsonResponse
+    {
+        $tenantId = $this->tenant($request);
+        $data = $request->validate(['registration_id' => ['required', 'uuid'], 'accommodation_type' => ['required', 'string', 'max:60'], 'configuration' => ['sometimes']]);
+        $registration = $this->tenantRecord('examination_registrations', $data['registration_id'], $tenantId);
+        $configuration = $data['configuration'] ?? [];
+        if (is_string($configuration)) $configuration = json_decode($configuration, true) ?: ['value' => $configuration];
+        $accommodationId = $this->insert('examination_accommodations', ['tenant_id' => $tenantId, 'registration_id' => $registration->id, 'accommodation_type' => $data['accommodation_type'], 'configuration' => json_encode($configuration, JSON_THROW_ON_ERROR), 'status' => 'pending_review']);
+        return response()->json(['success' => true, 'message' => 'Examination accommodation recorded.', 'data' => ['accommodation' => DB::table('examination_accommodations')->where('id', $accommodationId)->first()]], 201);
+    }
+
+    public function reviewExaminationAccommodation(Request $request): JsonResponse
+    {
+        $tenantId = $this->tenant($request);
+        $data = $request->validate(['accommodation_id' => ['required', 'uuid'], 'decision' => ['required', Rule::in(['approved', 'rejected'])]]);
+        $accommodation = $this->tenantRecord('examination_accommodations', $data['accommodation_id'], $tenantId);
+        DB::table('examination_accommodations')->where('id', $accommodation->id)->update(['status' => $data['decision'], 'approved_by' => $request->user()->getAuthIdentifier()]);
+        return response()->json(['success' => true, 'message' => 'Examination accommodation reviewed.', 'data' => ['accommodation' => DB::table('examination_accommodations')->where('id', $accommodation->id)->first()]], 201);
+    }
+
+    public function requestExaminationMakeup(Request $request): JsonResponse
+    {
+        $tenantId = $this->tenant($request);
+        $data = $request->validate(['registration_id' => ['required', 'uuid'], 'reason' => ['required', 'string', 'max:2000']]);
+        $registration = $this->tenantRecord('examination_registrations', $data['registration_id'], $tenantId);
+        $requestId = $this->insert('examination_makeup_requests', ['tenant_id' => $tenantId, 'registration_id' => $registration->id, 'reason' => $data['reason'], 'status' => 'pending', 'created_at' => now()]);
+        return response()->json(['success' => true, 'message' => 'Examination makeup request recorded.', 'data' => ['makeup_request' => DB::table('examination_makeup_requests')->where('id', $requestId)->first()]], 201);
+    }
+
+    public function reviewExaminationMakeup(Request $request): JsonResponse
+    {
+        $tenantId = $this->tenant($request);
+        $data = $request->validate(['makeup_request_id' => ['required', 'uuid'], 'decision' => ['required', Rule::in(['approved', 'rejected'])]]);
+        $makeup = $this->tenantRecord('examination_makeup_requests', $data['makeup_request_id'], $tenantId);
+        DB::table('examination_makeup_requests')->where('id', $makeup->id)->update(['status' => $data['decision'], 'reviewed_by' => $request->user()->getAuthIdentifier()]);
+        return response()->json(['success' => true, 'message' => 'Examination makeup request reviewed.', 'data' => ['makeup_request' => DB::table('examination_makeup_requests')->where('id', $makeup->id)->first()]], 201);
+    }
+
+    public function prepareExaminationSession(Request $request): JsonResponse
+    {
+        $tenantId = $this->tenant($request);
+        $data = $request->validate([
+            'examination_subject_id' => ['required', 'uuid'],
+            'branch_id' => ['required', 'uuid'],
+            'service_date' => ['sometimes', 'date'],
+            'starts_at' => ['sometimes', 'date'],
+            'ends_at' => ['sometimes', 'date', 'after:starts_at'],
+        ]);
+        $subject = $this->tenantRecord('examination_subjects', $data['examination_subject_id'], $tenantId);
+        $this->tenantRecord('branches', $data['branch_id'], $tenantId);
+        $userId = (string) $request->user()->getAuthIdentifier();
+        $serviceDate = $data['service_date'] ?? now()->toDateString();
+        $startsAt = $data['starts_at'] ?? now()->subMinute()->toIso8601String();
+        $endsAt = $data['ends_at'] ?? now()->addMinutes((int) $subject->duration_minutes)->toIso8601String();
+
+        $result = DB::transaction(function () use ($data, $tenantId, $subject, $serviceDate, $startsAt, $endsAt, $userId): array {
+            $bank = $this->ensure('question_banks', [
+                'tenant_id' => $tenantId,
+                'code' => 'DELIVERY-' . substr(str_replace('-', '', (string) $subject->id), 0, 20),
+            ], [
+                'name' => 'Delivery question bank',
+                'subject_id' => $subject->subject_id,
+                'scope_type' => 'school',
+                'status' => 'active',
+            ]);
+            $question = $this->ensure('questions', [
+                'tenant_id' => $tenantId,
+                'bank_id' => $bank->id,
+                'subject_id' => $subject->subject_id,
+                'question_type' => 'short_text',
+            ], [
+                'status' => 'published',
+                'created_by' => $userId,
+            ]);
+            $questionVersion = $this->ensure('question_versions', [
+                'question_id' => $question->id,
+                'tenant_id' => $tenantId,
+                'version' => 1,
+            ], [
+                'content' => json_encode(['prompt' => 'Examination response'], JSON_THROW_ON_ERROR),
+                'max_marks' => $subject->total_marks,
+                'review_status' => 'published',
+                'published_at' => now(),
+            ]);
+            $paper = $this->ensure('question_papers', [
+                'tenant_id' => $tenantId,
+                'examination_subject_id' => $subject->id,
+                'code' => 'DELIVERY-PAPER-' . substr(str_replace('-', '', (string) $subject->id), 0, 16),
+            ], ['status' => 'published']);
+            $paperVersion = $this->ensure('question_paper_versions', [
+                'paper_id' => $paper->id,
+                'tenant_id' => $tenantId,
+                'version' => 1,
+            ], [
+                'status' => 'published',
+                'confidentiality' => 'restricted',
+                'instructions' => json_encode(['mode' => 'acceptance_delivery'], JSON_THROW_ON_ERROR),
+            ]);
+            $paperSection = $this->ensure('question_paper_sections', [
+                'paper_version_id' => $paperVersion->id,
+                'tenant_id' => $tenantId,
+                'name' => 'Main section',
+            ], ['display_order' => 1]);
+            $paperItem = $this->ensure('question_paper_items', [
+                'paper_section_id' => $paperSection->id,
+                'question_version_id' => $questionVersion->id,
+                'tenant_id' => $tenantId,
+            ], [
+                'display_order' => 1,
+                'marks' => $subject->total_marks,
+            ]);
+            $session = $this->ensure('examination_sessions', [
+                'tenant_id' => $tenantId,
+                'examination_subject_id' => $subject->id,
+                'service_date' => $serviceDate,
+            ], [
+                'branch_id' => $data['branch_id'],
+                'starts_at' => $startsAt,
+                'ends_at' => $endsAt,
+                'status' => 'open',
+                'policy_version' => json_encode(['version' => 1], JSON_THROW_ON_ERROR),
+            ]);
+            return compact('session', 'paperItem');
+        });
+
+        return response()->json(['success' => true, 'message' => 'Examination session prepared for delivery.', 'data' => $this->ids($result)], 201);
+    }
+
+    public function startExaminationAttempt(Request $request): JsonResponse
+    {
+        $tenantId = $this->tenant($request);
+        $data = $request->validate(['examination_session_id' => ['required', 'uuid'], 'registration_id' => ['required', 'uuid']]);
+        $session = $this->tenantRecord('examination_sessions', $data['examination_session_id'], $tenantId);
+        $registration = $this->tenantRecord('examination_registrations', $data['registration_id'], $tenantId);
+        abort_if((string) $session->examination_subject_id !== (string) $registration->examination_subject_id, 422, 'The examination session and registration do not match.');
+        abort_if(!in_array($registration->eligibility_status, ['eligible', 'approved'], true), 422, 'The student is not eligible for this examination.');
+
+        $attempt = DB::table('examination_attempts')->where('tenant_id', $tenantId)->where('examination_session_id', $session->id)->where('registration_id', $registration->id)->first();
+        if (!$attempt) {
+            $attemptId = $this->insert('examination_attempts', [
+                'tenant_id' => $tenantId,
+                'examination_session_id' => $session->id,
+                'registration_id' => $registration->id,
+                'started_at' => now(),
+                'deadline_at' => $session->ends_at,
+                'status' => 'in_progress',
+                'timer_version' => 1,
+            ]);
+            $attempt = DB::table('examination_attempts')->where('id', $attemptId)->first();
+        }
+        abort_if(in_array($attempt->status, ['submitted', 'locked'], true), 422, 'This examination attempt is already closed.');
+        $paperItems = DB::table('question_paper_items as item')
+            ->join('question_paper_sections as section', 'section.id', '=', 'item.paper_section_id')
+            ->join('question_paper_versions as paper_version', 'paper_version.id', '=', 'section.paper_version_id')
+            ->join('question_papers as paper', 'paper.id', '=', 'paper_version.paper_id')
+            ->join('question_versions as question_version', 'question_version.id', '=', 'item.question_version_id')
+            ->where('paper.examination_subject_id', $session->examination_subject_id)
+            ->where('item.tenant_id', $tenantId)
+            ->select('item.id', 'item.display_order', 'question_version.content', 'question_version.max_marks')
+            ->orderBy('item.display_order')->get();
+        abort_if($paperItems->isEmpty(), 422, 'The examination has no published paper items.');
+        foreach ($paperItems as $paperItem) {
+            $this->ensure('examination_attempt_items', [
+                'tenant_id' => $tenantId,
+                'attempt_id' => $attempt->id,
+                'paper_item_id' => $paperItem->id,
+            ], [
+                'display_order' => $paperItem->display_order,
+                'question_version_snapshot' => json_encode(['content' => $paperItem->content, 'max_marks' => $paperItem->max_marks], JSON_THROW_ON_ERROR),
+            ]);
+        }
+        return response()->json(['success' => true, 'message' => 'Examination attempt started.', 'data' => ['attempt' => $attempt, 'items' => DB::table('examination_attempt_items')->where('tenant_id', $tenantId)->where('attempt_id', $attempt->id)->orderBy('display_order')->get()]], 201);
+    }
+
+    public function saveExaminationAnswer(Request $request): JsonResponse
+    {
+        $tenantId = $this->tenant($request);
+        $data = $request->validate(['attempt_item_id' => ['required', 'uuid'], 'response' => ['required'], 'final' => ['sometimes', 'boolean']]);
+        $item = $this->tenantRecord('examination_attempt_items', $data['attempt_item_id'], $tenantId);
+        $attempt = $this->tenantRecord('examination_attempts', $item->attempt_id, $tenantId);
+        abort_if(in_array($attempt->status, ['submitted', 'locked'], true), 422, 'Answers cannot be changed after submission.');
+        $response = $data['response'];
+        if (is_string($response)) {
+            $decoded = json_decode($response, true);
+            $response = json_last_error() === JSON_ERROR_NONE ? $decoded : ['value' => $response];
+        }
+        $encoded = json_encode($response, JSON_THROW_ON_ERROR);
+        $answer = DB::table('examination_answers')->where('tenant_id', $tenantId)->where('attempt_item_id', $item->id)->first();
+        if ($answer) {
+            DB::table('examination_answers')->where('id', $answer->id)->update(['response' => $encoded, 'saved_at' => now(), 'final' => (bool) ($data['final'] ?? false)]);
+        } else {
+            $answerId = $this->insert('examination_answers', ['tenant_id' => $tenantId, 'attempt_item_id' => $item->id, 'response' => $encoded, 'saved_at' => now(), 'final' => (bool) ($data['final'] ?? false)]);
+            $answer = DB::table('examination_answers')->where('id', $answerId)->first();
+        }
+        $this->insert('examination_answer_revisions', ['tenant_id' => $tenantId, 'answer_id' => $answer->id, 'response' => $encoded, 'saved_at' => now()]);
+        return response()->json(['success' => true, 'message' => 'Examination answer saved with revision.', 'data' => ['answer' => DB::table('examination_answers')->where('id', $answer->id)->first()]], 201);
+    }
+
+    public function submitExaminationAttempt(Request $request): JsonResponse
+    {
+        $tenantId = $this->tenant($request);
+        $data = $request->validate(['attempt_id' => ['required', 'uuid']]);
+        $attempt = $this->tenantRecord('examination_attempts', $data['attempt_id'], $tenantId);
+        abort_if(in_array($attempt->status, ['submitted', 'locked'], true), 422, 'This examination attempt is already closed.');
+        $answers = DB::table('examination_answers as answer')->join('examination_attempt_items as item', 'item.id', '=', 'answer.attempt_item_id')->where('answer.tenant_id', $tenantId)->where('item.attempt_id', $attempt->id)->orderBy('answer.id')->get(['answer.attempt_item_id', 'answer.response', 'answer.final']);
+        $hash = hash('sha256', json_encode($answers->all(), JSON_THROW_ON_ERROR));
+        DB::table('examination_attempts')->where('id', $attempt->id)->update(['status' => 'submitted', 'submitted_at' => now()]);
+        $submission = $this->ensure('examination_submissions', ['tenant_id' => $tenantId, 'attempt_id' => $attempt->id], ['submitted_at' => now(), 'submission_hash' => $hash, 'status' => 'final']);
+        return response()->json(['success' => true, 'message' => 'Examination attempt submitted and hashed.', 'data' => ['attempt_id' => $attempt->id, 'submission_id' => $submission->id, 'submission_hash' => $hash]], 201);
+    }
+
+    public function evaluateExaminationAttempt(Request $request): JsonResponse
+    {
+        $tenantId = $this->tenant($request);
+        $data = $request->validate(['attempt_id' => ['required', 'uuid'], 'total_marks' => ['required', 'numeric', 'min:0'], 'maximum_marks' => ['required', 'numeric', 'gt:0'], 'markings' => ['sometimes', 'array']]);
+        $attempt = $this->tenantRecord('examination_attempts', $data['attempt_id'], $tenantId);
+        abort_if($attempt->status !== 'submitted', 422, 'Only submitted attempts can be evaluated.');
+        abort_if((float) $data['total_marks'] > (float) $data['maximum_marks'], 422, 'Total marks cannot exceed maximum marks.');
+        foreach ($data['markings'] ?? [] as $marking) {
+            abort_if(!isset($marking['attempt_item_id'], $marking['marks']), 422, 'Each marking requires an attempt item and marks.');
+            $item = $this->tenantRecord('examination_attempt_items', (string) $marking['attempt_item_id'], $tenantId);
+            abort_if((string) $item->attempt_id !== (string) $attempt->id, 422, 'The marking item does not belong to this attempt.');
+            $snapshot = json_decode((string) $item->question_version_snapshot, true) ?: [];
+            abort_if((float) $marking['marks'] > (float) ($snapshot['max_marks'] ?? $data['maximum_marks']), 422, 'Item marks exceed the question maximum.');
+            $existing = DB::table('examination_markings')->where('tenant_id', $tenantId)->where('attempt_item_id', $item->id)->first();
+            $values = ['marks' => $marking['marks'], 'marking_method' => $marking['marking_method'] ?? 'manual', 'marked_by' => $request->user()->getAuthIdentifier(), 'comments' => $marking['comments'] ?? null];
+            if ($existing) DB::table('examination_markings')->where('id', $existing->id)->update($values); else $this->insert('examination_markings', ['tenant_id' => $tenantId, 'attempt_item_id' => $item->id, ...$values]);
+        }
+        $evaluation = $this->ensure('examination_evaluations', ['tenant_id' => $tenantId, 'attempt_id' => $attempt->id], ['total_marks' => $data['total_marks'], 'maximum_marks' => $data['maximum_marks'], 'status' => 'evaluated', 'evaluated_by' => $request->user()->getAuthIdentifier()]);
+        DB::table('examination_evaluations')->where('id', $evaluation->id)->update(['total_marks' => $data['total_marks'], 'maximum_marks' => $data['maximum_marks'], 'status' => 'evaluated', 'evaluated_by' => $request->user()->getAuthIdentifier()]);
+        return response()->json(['success' => true, 'message' => 'Examination attempt evaluated.', 'data' => ['evaluation' => DB::table('examination_evaluations')->where('id', $evaluation->id)->first()]], 201);
+    }
+
+    public function moderateExaminationEvaluation(Request $request): JsonResponse
+    {
+        $tenantId = $this->tenant($request);
+        $data = $request->validate(['evaluation_id' => ['required', 'uuid'], 'decision' => ['required', Rule::in(['approved', 'rejected', 'returned'])], 'adjusted_marks' => ['nullable', 'numeric', 'min:0'], 'reason' => ['required', 'string', 'max:1000']]);
+        $evaluation = $this->tenantRecord('examination_evaluations', $data['evaluation_id'], $tenantId);
+        $adjusted = $data['adjusted_marks'] ?? $evaluation->total_marks;
+        abort_if((float) $adjusted > (float) $evaluation->maximum_marks, 422, 'Adjusted marks cannot exceed maximum marks.');
+        $moderationId = $this->insert('examination_moderations', ['tenant_id' => $tenantId, 'evaluation_id' => $evaluation->id, 'decision' => $data['decision'], 'adjusted_marks' => $data['adjusted_marks'] ?? null, 'reason' => $data['reason'], 'moderator_id' => $request->user()->getAuthIdentifier(), 'created_at' => now()]);
+        DB::table('examination_evaluations')->where('id', $evaluation->id)->update(['status' => $data['decision'], 'total_marks' => $data['decision'] === 'approved' ? $adjusted : $evaluation->total_marks]);
+        return response()->json(['success' => true, 'message' => 'Examination evaluation moderated.', 'data' => ['moderation_id' => $moderationId, 'evaluation' => DB::table('examination_evaluations')->where('id', $evaluation->id)->first()]], 201);
+    }
+
+    public function issueExaminationAdmitCard(Request $request): JsonResponse
+    {
+        $tenantId = $this->tenant($request);
+        $data = $request->validate(['registration_id' => ['required', 'uuid'], 'card_reference' => ['nullable', 'string', 'max:80'], 'document_path' => ['nullable', 'string', 'max:500']]);
+        $registration = $this->tenantRecord('examination_registrations', $data['registration_id'], $tenantId);
+        $reference = $data['card_reference'] ?? 'CARD-' . strtoupper(substr(str_replace('-', '', (string) $registration->id), 0, 18));
+        $card = $this->ensure('examination_admit_cards', ['tenant_id' => $tenantId, 'registration_id' => $registration->id], ['card_reference' => $reference, 'document_path' => $data['document_path'] ?? null, 'status' => 'issued']);
+        $token = Str::random(48);
+        $tokenId = $this->insert('examination_verification_tokens', ['tenant_id' => $tenantId, 'admit_card_id' => $card->id, 'token_hash' => hash('sha256', $token), 'expires_at' => now()->addDays(30)]);
+        return response()->json(['success' => true, 'message' => 'Examination admit card issued.', 'data' => ['admit_card_id' => $card->id, 'verification_token_id' => $tokenId, 'verification_token' => $token]], 201);
+    }
+
+    public function recordExaminationIncident(Request $request): JsonResponse
+    {
+        $tenantId = $this->tenant($request);
+        $data = $request->validate(['session_id' => ['required', 'uuid'], 'registration_id' => ['nullable', 'uuid'], 'incident_type' => ['required', 'string', 'max:60'], 'description' => ['required', 'string', 'max:2000']]);
+        $session = $this->tenantRecord('examination_sessions', $data['session_id'], $tenantId);
+        if (!empty($data['registration_id'])) {
+            $registration = $this->tenantRecord('examination_registrations', $data['registration_id'], $tenantId);
+            abort_if((string) $registration->examination_subject_id !== (string) $session->examination_subject_id, 422, 'The incident registration does not belong to the session.');
+        }
+        $incidentId = $this->insert('examination_incidents', ['tenant_id' => $tenantId, 'session_id' => $session->id, 'registration_id' => $data['registration_id'] ?? null, 'incident_type' => $data['incident_type'], 'description' => $data['description'], 'status' => 'open', 'reported_by' => $request->user()->getAuthIdentifier(), 'created_at' => now()]);
+        return response()->json(['success' => true, 'message' => 'Examination incident recorded.', 'data' => ['incident' => DB::table('examination_incidents')->where('id', $incidentId)->first()]], 201);
     }
 
     public function recordResult(Request $request): JsonResponse
@@ -402,6 +911,222 @@ class WorkflowController
         });
 
         return response()->json(['success' => true, 'message' => 'Academic result calculated.', 'data' => ['percentage' => $percentage, 'grade_code' => $gradeCode, 'gpa' => $gpa, ...$this->ids($result)]], 201);
+    }
+
+    public function moderateResult(Request $request): JsonResponse
+    {
+        $tenantId = $this->tenant($request);
+        $data = $request->validate(['result_version_id' => ['required', 'uuid'], 'decision' => ['required', Rule::in(['approved', 'rejected', 'returned'])], 'reason' => ['required', 'string', 'max:5000']]);
+        $version = $this->tenantRecord('student_result_versions', $data['result_version_id'], $tenantId);
+        $userId = (string) $request->user()->getAuthIdentifier();
+        $moderationId = $this->insert('result_moderations', ['tenant_id' => $tenantId, 'result_version_id' => $version->id, 'decision' => $data['decision'], 'reason' => $data['reason'], 'moderator_id' => $userId]);
+        DB::table('student_result_versions')->where('id', $version->id)->update(['status' => $data['decision'] === 'approved' ? 'moderated' : $data['decision']]);
+        return response()->json(['success' => true, 'message' => 'Result moderation recorded.', 'data' => ['moderation' => DB::table('result_moderations')->where('id', $moderationId)->first(), 'version' => DB::table('student_result_versions')->where('id', $version->id)->first()]], 201);
+    }
+
+    public function requestResultCorrection(Request $request): JsonResponse
+    {
+        $tenantId = $this->tenant($request);
+        $data = $request->validate([
+            'subject_grade_id' => ['nullable', 'uuid', 'required_without:result_id'],
+            'result_id' => ['nullable', 'uuid', 'required_without:subject_grade_id'],
+            'original_version_id' => ['nullable', 'uuid'],
+            'proposed_values' => ['required', 'array'],
+            'reason' => ['required', 'string', 'max:5000'],
+        ]);
+        abort_if(!empty($data['subject_grade_id']) && !empty($data['result_id']), 422, 'Choose either a subject grade or an academic result for correction.');
+        if (!empty($data['subject_grade_id'])) $this->tenantRecord('student_subject_grades', $data['subject_grade_id'], $tenantId);
+        if (!empty($data['result_id'])) $this->tenantRecord('student_academic_results', $data['result_id'], $tenantId);
+        if (!empty($data['original_version_id'])) {
+            $versionInTarget = !empty($data['subject_grade_id'])
+                ? DB::table('student_subject_grade_versions')->where('id', $data['original_version_id'])->where('tenant_id', $tenantId)->where('subject_grade_id', $data['subject_grade_id'])->exists()
+                : DB::table('student_result_versions')->where('id', $data['original_version_id'])->where('tenant_id', $tenantId)->where('result_id', $data['result_id'])->exists();
+            abort_if(!$versionInTarget, 422, 'The original correction version does not belong to the selected target.');
+        }
+
+        $requestId = $this->insert('grade_correction_requests', [
+            'tenant_id' => $tenantId,
+            'subject_grade_id' => $data['subject_grade_id'] ?? null,
+            'result_id' => $data['result_id'] ?? null,
+            'original_version_id' => $data['original_version_id'] ?? null,
+            'proposed_values' => json_encode($data['proposed_values'], JSON_THROW_ON_ERROR),
+            'reason' => $data['reason'],
+            'status' => 'pending',
+            'requested_by' => $request->user()->getAuthIdentifier(),
+        ]);
+
+        return response()->json(['success' => true, 'message' => 'Academic correction request submitted for review.', 'data' => ['request' => DB::table('grade_correction_requests')->where('id', $requestId)->first()]], 201);
+    }
+
+    public function reviewResultCorrection(Request $request): JsonResponse
+    {
+        $tenantId = $this->tenant($request);
+        $data = $request->validate([
+            'correction_request_id' => ['required', 'uuid'],
+            'decision' => ['required', Rule::in(['approved', 'rejected'])],
+        ]);
+        $correction = $this->tenantRecord('grade_correction_requests', $data['correction_request_id'], $tenantId);
+        abort_if($correction->status !== 'pending', 409, 'Only pending correction requests can be reviewed.');
+        $proposed = is_array($correction->proposed_values) ? $correction->proposed_values : json_decode((string) $correction->proposed_values, true, 512, JSON_THROW_ON_ERROR);
+        $userId = (string) $request->user()->getAuthIdentifier();
+
+        $result = DB::transaction(function () use ($correction, $data, $proposed, $tenantId, $userId): array {
+            $newVersion = null;
+            if ($data['decision'] === 'approved') {
+                if ($correction->subject_grade_id) {
+                    $grade = $this->tenantRecord('student_subject_grades', $correction->subject_grade_id, $tenantId);
+                    $current = DB::table('student_subject_grade_versions')->where('tenant_id', $tenantId)->where('subject_grade_id', $grade->id)->where('version', $grade->current_version)->first();
+                    abort_if(!$current, 422, 'The subject grade has no current version to correct.');
+                    $allowed = ['score', 'maximum_score', 'percentage', 'grade_code', 'grade_point', 'credits', 'quality_points'];
+                    $values = collect($allowed)->filter(fn (string $key): bool => array_key_exists($key, $proposed))->mapWithKeys(fn (string $key): array => [$key => $proposed[$key]])->all();
+                    $newVersionNumber = ((int) $current->version) + 1;
+                    $newVersion = (object) ['id' => $this->insert('student_subject_grade_versions', [
+                        'subject_grade_id' => $grade->id,
+                        'tenant_id' => $tenantId,
+                        'version' => $newVersionNumber,
+                        'score' => $values['score'] ?? $current->score,
+                        'maximum_score' => $values['maximum_score'] ?? $current->maximum_score,
+                        'percentage' => $values['percentage'] ?? $current->percentage,
+                        'grade_code' => $values['grade_code'] ?? $current->grade_code,
+                        'grade_point' => $values['grade_point'] ?? $current->grade_point,
+                        'credits' => $values['credits'] ?? $current->credits,
+                        'quality_points' => $values['quality_points'] ?? $current->quality_points,
+                        'calculation_run_id' => $current->calculation_run_id,
+                        'status' => 'corrected',
+                    ])];
+                    DB::table('student_subject_grades')->where('id', $grade->id)->update(['current_version' => $newVersionNumber, 'status' => 'corrected']);
+                } elseif ($correction->result_id) {
+                    $academicResult = $this->tenantRecord('student_academic_results', $correction->result_id, $tenantId);
+                    abort_if($academicResult->status === 'locked', 409, 'Locked academic results cannot be corrected.');
+                    $current = DB::table('student_result_versions')->where('tenant_id', $tenantId)->where('result_id', $academicResult->id)->where('version', $academicResult->current_version)->first();
+                    abort_if(!$current, 422, 'The academic result has no current version to correct.');
+                    $newVersionNumber = ((int) $current->version) + 1;
+                    $newVersion = (object) ['id' => $this->insert('student_result_versions', [
+                        'result_id' => $academicResult->id,
+                        'tenant_id' => $tenantId,
+                        'version' => $newVersionNumber,
+                        'total_credits' => $proposed['total_credits'] ?? $current->total_credits,
+                        'earned_credits' => $proposed['earned_credits'] ?? $current->earned_credits,
+                        'total_quality_points' => $proposed['total_quality_points'] ?? $current->total_quality_points,
+                        'gpa' => $proposed['gpa'] ?? $current->gpa,
+                        'status' => 'corrected',
+                    ])];
+                    DB::table('student_academic_results')->where('id', $academicResult->id)->update(['current_version' => $newVersionNumber, 'status' => 'calculated']);
+                }
+            }
+            DB::table('grade_correction_requests')->where('id', $correction->id)->update(['status' => $data['decision'], 'reviewed_by' => $userId]);
+            return ['request' => DB::table('grade_correction_requests')->where('id', $correction->id)->first(), 'new_version' => $newVersion];
+        });
+
+        return response()->json(['success' => true, 'message' => "Academic correction {$data['decision']}.", 'data' => $result], 201);
+    }
+
+    public function reviewPromotionEligibility(Request $request): JsonResponse
+    {
+        $tenantId = $this->tenant($request);
+        $data = $request->validate([
+            'student_id' => ['required', 'uuid'],
+            'from_year_id' => ['required', 'uuid'],
+            'to_year_id' => ['required', 'uuid', 'different:from_year_id'],
+            'outcome' => ['required', Rule::in(['eligible', 'ineligible', 'conditional'])],
+            'reasons' => ['nullable', 'array'],
+        ]);
+        $this->tenantRecord('students', $data['student_id'], $tenantId);
+        $this->tenantRecord('academic_years', $data['from_year_id'], $tenantId);
+        $this->tenantRecord('academic_years', $data['to_year_id'], $tenantId);
+        $userId = (string) $request->user()->getAuthIdentifier();
+        $review = DB::table('promotion_eligibility_reviews')->where('tenant_id', $tenantId)->where('student_id', $data['student_id'])->where('from_year_id', $data['from_year_id'])->where('to_year_id', $data['to_year_id'])->first();
+        $values = ['outcome' => $data['outcome'], 'reasons' => json_encode($data['reasons'] ?? [], JSON_THROW_ON_ERROR), 'reviewed_by' => $userId];
+        if ($review) DB::table('promotion_eligibility_reviews')->where('id', $review->id)->update($values);
+        else $review = (object) ['id' => $this->insert('promotion_eligibility_reviews', ['tenant_id' => $tenantId, 'student_id' => $data['student_id'], 'from_year_id' => $data['from_year_id'], 'to_year_id' => $data['to_year_id'], ...$values])];
+        return response()->json(['success' => true, 'message' => 'Promotion eligibility reviewed.', 'data' => ['review' => DB::table('promotion_eligibility_reviews')->where('id', $review->id)->first()]], 201);
+    }
+
+    public function createGraduationRequirement(Request $request): JsonResponse
+    {
+        $tenantId = $this->tenant($request);
+        $data = $request->validate([
+            'name' => ['required', 'string', 'max:160'],
+            'program_id' => ['nullable', 'uuid'],
+            'version' => ['nullable', 'integer', 'min:1'],
+            'configuration' => ['nullable', 'array'],
+        ]);
+        if (!empty($data['program_id'])) $this->tenantRecord('academic_programs', $data['program_id'], $tenantId);
+        $requirement = $this->ensure('graduation_requirements', ['tenant_id' => $tenantId, 'name' => $data['name']], ['program_id' => $data['program_id'] ?? null, 'status' => 'active', 'configuration' => json_encode($data['configuration'] ?? [], JSON_THROW_ON_ERROR)]);
+        $version = $this->ensure('graduation_requirement_versions', ['tenant_id' => $tenantId, 'requirement_id' => $requirement->id, 'version' => $data['version'] ?? 1], ['configuration' => json_encode($data['configuration'] ?? [], JSON_THROW_ON_ERROR), 'status' => 'published']);
+        return response()->json(['success' => true, 'message' => 'Graduation requirement configured.', 'data' => ['requirement' => $requirement, 'version' => $version]], 201);
+    }
+
+    public function reviewGraduationEligibility(Request $request): JsonResponse
+    {
+        $tenantId = $this->tenant($request);
+        $data = $request->validate([
+            'student_id' => ['required', 'uuid'],
+            'requirement_version_id' => ['required', 'uuid'],
+            'outcome' => ['required', Rule::in(['eligible', 'ineligible', 'conditional'])],
+            'details' => ['nullable', 'array'],
+        ]);
+        $this->tenantRecord('students', $data['student_id'], $tenantId);
+        $this->tenantRecord('graduation_requirement_versions', $data['requirement_version_id'], $tenantId);
+        $review = $this->ensure('graduation_eligibility_reviews', ['tenant_id' => $tenantId, 'student_id' => $data['student_id'], 'requirement_version_id' => $data['requirement_version_id']], ['outcome' => $data['outcome'], 'details' => json_encode($data['details'] ?? [], JSON_THROW_ON_ERROR), 'reviewed_by' => $request->user()->getAuthIdentifier()]);
+        if ($review->outcome !== $data['outcome'] || $review->reviewed_by !== $request->user()->getAuthIdentifier()) {
+            DB::table('graduation_eligibility_reviews')->where('id', $review->id)->update(['outcome' => $data['outcome'], 'details' => json_encode($data['details'] ?? [], JSON_THROW_ON_ERROR), 'reviewed_by' => $request->user()->getAuthIdentifier()]);
+        }
+        return response()->json(['success' => true, 'message' => 'Graduation eligibility reviewed.', 'data' => ['review' => DB::table('graduation_eligibility_reviews')->where('id', $review->id)->first()]], 201);
+    }
+
+    public function approveResult(Request $request): JsonResponse
+    {
+        $tenantId = $this->tenant($request);
+        $data = $request->validate(['result_id' => ['required', 'uuid'], 'decision' => ['required', Rule::in(['approved', 'rejected'])], 'reason' => ['nullable', 'string', 'max:2000']]);
+        $result = $this->tenantRecord('student_academic_results', $data['result_id'], $tenantId);
+        abort_if($result->status === 'locked', 409, 'The academic result is already locked.');
+        $userId = (string) $request->user()->getAuthIdentifier();
+        $approval = DB::transaction(function () use ($data, $result, $tenantId, $userId): object {
+            $approval = $this->ensure('result_approval_steps', ['tenant_id' => $tenantId, 'result_id' => $result->id, 'sequence' => 1], ['approver_id' => $userId, 'decision' => $data['decision'], 'decided_at' => now()]);
+            DB::table('student_academic_results')->where('id', $result->id)->update(['status' => $data['decision'] === 'approved' ? 'approved' : 'rejected']);
+            return $approval;
+        });
+        return response()->json(['success' => true, 'message' => "Academic result {$data['decision']}.", 'data' => ['approval' => $approval, 'result' => DB::table('student_academic_results')->where('id', $result->id)->first()]], 201);
+    }
+
+    public function lockResult(Request $request): JsonResponse
+    {
+        $tenantId = $this->tenant($request);
+        $data = $request->validate(['result_id' => ['required', 'uuid'], 'reason' => ['required', 'string', 'max:2000']]);
+        $result = $this->tenantRecord('student_academic_results', $data['result_id'], $tenantId);
+        abort_if($result->status !== 'approved', 409, 'Only approved academic results can be locked.');
+        $userId = (string) $request->user()->getAuthIdentifier();
+        $lock = DB::transaction(function () use ($data, $result, $tenantId, $userId): object {
+            $lock = $this->ensure('result_locks', ['tenant_id' => $tenantId, 'result_id' => $result->id], ['locked_by' => $userId, 'reason' => $data['reason']]);
+            DB::table('student_academic_results')->where('id', $result->id)->update(['status' => 'locked']);
+            return $lock;
+        });
+        return response()->json(['success' => true, 'message' => 'Academic result locked.', 'data' => ['lock' => $lock, 'result' => DB::table('student_academic_results')->where('id', $result->id)->first()]], 201);
+    }
+
+    public function publishResults(Request $request): JsonResponse
+    {
+        $tenantId = $this->tenant($request);
+        $data = $request->validate(['academic_year_id' => ['required', 'uuid'], 'academic_period_id' => ['nullable', 'uuid'], 'student_id' => ['nullable', 'uuid']]);
+        $this->tenantRecord('academic_years', $data['academic_year_id'], $tenantId);
+        if (!empty($data['academic_period_id'])) $this->tenantRecord('academic_periods', $data['academic_period_id'], $tenantId);
+        if (!empty($data['student_id'])) $this->tenantRecord('students', $data['student_id'], $tenantId);
+        $userId = (string) $request->user()->getAuthIdentifier();
+        $result = DB::transaction(function () use ($data, $tenantId, $userId): array {
+            $publicationId = $this->insert('result_publications', ['tenant_id' => $tenantId, 'academic_year_id' => $data['academic_year_id'], 'academic_period_id' => $data['academic_period_id'] ?? null, 'published_by' => $userId, 'status' => 'published']);
+            $query = DB::table('student_academic_results')->where('tenant_id', $tenantId)->where('academic_year_id', $data['academic_year_id'])->whereIn('status', ['approved', 'locked']);
+            if (!empty($data['academic_period_id'])) $query->where('academic_period_id', $data['academic_period_id']);
+            if (!empty($data['student_id'])) $query->where('student_id', $data['student_id']);
+            $results = $query->get();
+            foreach ($results as $academicResult) {
+                $version = DB::table('student_result_versions')->where('tenant_id', $tenantId)->where('result_id', $academicResult->id)->where('version', $academicResult->current_version)->first();
+                if (!$version) continue;
+                $this->insert('result_publication_items', ['publication_id' => $publicationId, 'result_id' => $academicResult->id, 'result_version_id' => $version->id, 'tenant_id' => $tenantId]);
+            }
+            return ['publication' => DB::table('result_publications')->where('id', $publicationId)->first(), 'item_count' => DB::table('result_publication_items')->where('publication_id', $publicationId)->count()];
+        });
+        return response()->json(['success' => true, 'message' => 'Academic results published.', 'data' => $result], 201);
     }
 
     public function generateTranscript(Request $request): JsonResponse
@@ -691,8 +1416,9 @@ class WorkflowController
             'page_type' => ['sometimes', 'string', 'max:50'],
         ]);
         $userId = (string) $request->user()->getAuthIdentifier();
-        $page = DB::transaction(function () use ($data, $tenantId, $userId): object {
-            $website = $this->ensure('school_websites', ['tenant_id' => $tenantId], ['platform_slug' => 'educore', 'publication_status' => 'published']);
+        $platformSlug = 'educore-' . Str::slug((string) (DB::table('tenants')->where('id', $tenantId)->value('slug') ?: $tenantId));
+        $page = DB::transaction(function () use ($data, $tenantId, $userId, $platformSlug): object {
+            $website = $this->ensure('school_websites', ['tenant_id' => $tenantId], ['platform_slug' => $platformSlug, 'publication_status' => 'published']);
             $page = $this->ensure('cms_pages', ['tenant_id' => $tenantId, 'website_id' => $website->id, 'slug' => $data['slug']], ['page_type' => $data['page_type'] ?? 'content', 'status' => 'published']);
             $translation = $this->ensure('cms_page_translations', ['tenant_id' => $tenantId, 'page_id' => $page->id, 'locale' => 'en'], ['title' => $data['title'], 'summary' => null]);
             $version = $this->ensure('cms_page_versions', ['tenant_id' => $tenantId, 'page_id' => $page->id, 'version' => 1], ['status' => 'published', 'created_by' => $userId, 'published_at' => now()]);
@@ -847,6 +1573,202 @@ class WorkflowController
         return response()->json(['success' => true, 'message' => 'Lesson progress recorded.', 'data' => ['lesson_progress' => $progress->lesson, 'course_progress' => $progress->course]], 201);
     }
 
+    public function completeCourse(Request $request): JsonResponse
+    {
+        $tenantId = $this->tenant($request);
+        $data = $request->validate(['enrollment_id' => ['required', 'uuid'], 'evidence' => ['nullable'], 'policy' => ['nullable']]);
+        $enrollment = $this->tenantRecord('lms_course_enrollments', $data['enrollment_id'], $tenantId);
+        $progress = DB::table('lms_course_progress')->where('tenant_id', $tenantId)->where('enrollment_id', $enrollment->id)->first();
+        abort_if(!$progress || (float) $progress->progress_percent < 100, 422, 'The course must be complete before a completion record can be issued.');
+        $version = DB::table('lms_course_versions')->where('tenant_id', $tenantId)->where('course_id', $enrollment->course_id)->orderByDesc('version')->first();
+        abort_if(!$version, 422, 'The course has no version available for completion.');
+        $completion = DB::transaction(function () use ($data, $tenantId, $enrollment, $version): object {
+            $policy = $this->ensure('lms_completion_policies', ['tenant_id' => $tenantId, 'course_id' => $enrollment->course_id, 'version' => 1], ['policy' => json_encode($data['policy'] ?? ['required_progress' => 100], JSON_THROW_ON_ERROR), 'status' => 'active']);
+            $completion = $this->ensure('lms_course_completions', ['tenant_id' => $tenantId, 'enrollment_id' => $enrollment->id, 'course_version_id' => $version->id], ['completed_at' => now(), 'evidence' => json_encode($data['evidence'] ?? ['progress_percent' => 100], JSON_THROW_ON_ERROR)]);
+            DB::table('lms_course_enrollments')->where('id', $enrollment->id)->update(['status' => 'completed', 'completed_at' => now()]);
+            return (object) ['policy' => $policy, 'completion' => DB::table('lms_course_completions')->where('id', $completion->id)->first()];
+        });
+        return response()->json(['success' => true, 'message' => 'LMS course completion recorded.', 'data' => ['policy' => $completion->policy, 'completion' => $completion->completion]], 201);
+    }
+
+    public function createLmsResource(Request $request): JsonResponse
+    {
+        $tenantId = $this->tenant($request);
+        $data = $request->validate([
+            'name' => ['required', 'string', 'max:240'],
+            'mime_type' => ['required', 'string', 'max:120'],
+            'storage_key' => ['required', 'string', 'max:1000'],
+            'size_bytes' => ['required', 'integer', 'min:0'],
+            'checksum' => ['nullable', 'string', 'max:128'],
+            'alt_text' => ['nullable', 'string', 'max:5000'],
+            'lesson_id' => ['nullable', 'uuid'],
+            'purpose' => ['nullable', 'string', 'max:40'],
+            'media_type' => ['nullable', Rule::in(['video', 'audio', 'image', 'document'])],
+            'duration_seconds' => ['nullable', 'integer', 'min:0'],
+            'metadata' => ['nullable'],
+        ]);
+        $lesson = null;
+        if (!empty($data['lesson_id'])) $lesson = $this->tenantRecord('lms_lessons', $data['lesson_id'], $tenantId);
+        $resource = DB::transaction(function () use ($data, $tenantId, $lesson): array {
+            $resource = $this->ensure('lms_resources', ['tenant_id' => $tenantId, 'storage_key' => $data['storage_key']], [
+                'name' => $data['name'], 'mime_type' => $data['mime_type'], 'size_bytes' => $data['size_bytes'],
+                'checksum' => $data['checksum'] ?? null, 'version' => 1, 'status' => 'available', 'alt_text' => $data['alt_text'] ?? null,
+            ]);
+            if ($lesson) {
+                $this->ensure('lms_lesson_resource_links', ['tenant_id' => $tenantId, 'lesson_id' => $lesson->id, 'resource_id' => $resource->id], [
+                    'purpose' => $data['purpose'] ?? 'supporting', 'display_order' => 1,
+                ]);
+            }
+            $media = null;
+            $job = null;
+            if (!empty($data['media_type'])) {
+                $media = $this->ensure('lms_media_assets', ['tenant_id' => $tenantId, 'resource_id' => $resource->id], [
+                    'media_type' => $data['media_type'], 'duration_seconds' => $data['duration_seconds'] ?? null,
+                    'playback_manifest_key' => null, 'thumbnail_key' => null, 'status' => 'uploading',
+                    'metadata' => is_string($data['metadata'] ?? null) ? $data['metadata'] : json_encode($data['metadata'] ?? [], JSON_THROW_ON_ERROR),
+                ]);
+                $jobId = $this->insert('lms_media_processing_jobs', ['tenant_id' => $tenantId, 'media_asset_id' => $media->id, 'status' => 'queued', 'attempts' => 0]);
+                $job = DB::table('lms_media_processing_jobs')->where('id', $jobId)->first();
+            }
+            return ['resource' => DB::table('lms_resources')->where('id', $resource->id)->first(), 'media' => $media ? DB::table('lms_media_assets')->where('id', $media->id)->first() : null, 'job' => $job];
+        });
+        return response()->json(['success' => true, 'message' => 'LMS resource registered.', 'data' => $resource], 201);
+    }
+
+    public function processLmsMedia(Request $request): JsonResponse
+    {
+        $tenantId = $this->tenant($request);
+        $data = $request->validate([
+            'media_asset_id' => ['required', 'uuid'],
+            'status' => ['required', Rule::in(['ready', 'failed'])],
+            'playback_manifest_key' => ['nullable', 'string', 'max:1000'],
+            'thumbnail_key' => ['nullable', 'string', 'max:1000'],
+            'error_message' => ['nullable', 'string', 'max:5000'],
+        ]);
+        $asset = $this->tenantRecord('lms_media_assets', $data['media_asset_id'], $tenantId);
+        $result = DB::transaction(function () use ($data, $tenantId, $asset): array {
+            $job = DB::table('lms_media_processing_jobs')->where('tenant_id', $tenantId)->where('media_asset_id', $asset->id)->orderByDesc('started_at')->first();
+            if (!$job) {
+                $jobId = $this->insert('lms_media_processing_jobs', ['tenant_id' => $tenantId, 'media_asset_id' => $asset->id, 'status' => 'queued', 'attempts' => 0]);
+                $job = DB::table('lms_media_processing_jobs')->where('id', $jobId)->first();
+            }
+            DB::table('lms_media_assets')->where('id', $asset->id)->update([
+                'status' => $data['status'], 'playback_manifest_key' => $data['playback_manifest_key'] ?? null, 'thumbnail_key' => $data['thumbnail_key'] ?? null,
+            ]);
+            DB::table('lms_resources')->where('tenant_id', $tenantId)->where('id', $asset->resource_id)->update(['status' => $data['status'] === 'ready' ? 'available' : 'failed']);
+            DB::table('lms_media_processing_jobs')->where('id', $job->id)->update([
+                'status' => $data['status'] === 'ready' ? 'completed' : 'failed', 'attempts' => DB::raw('attempts + 1'), 'error_message' => $data['error_message'] ?? null,
+                'started_at' => $job->started_at ?? now(), 'completed_at' => now(),
+            ]);
+            return ['asset' => DB::table('lms_media_assets')->where('id', $asset->id)->first(), 'job' => DB::table('lms_media_processing_jobs')->where('id', $job->id)->first()];
+        });
+        return response()->json(['success' => true, 'message' => 'LMS media processing updated.', 'data' => $result], 201);
+    }
+
+    public function requestLmsCreditAward(Request $request): JsonResponse
+    {
+        $tenantId = $this->tenant($request);
+        $data = $request->validate(['completion_id' => ['required', 'uuid'], 'student_id' => ['required', 'uuid'], 'subject_id' => ['required', 'uuid'], 'credits' => ['required', 'numeric', 'gt:0']]);
+        $completion = $this->tenantRecord('lms_course_completions', $data['completion_id'], $tenantId);
+        $this->tenantRecord('students', $data['student_id'], $tenantId);
+        $this->tenantRecord('subjects', $data['subject_id'], $tenantId);
+        $enrollment = $this->tenantRecord('lms_course_enrollments', $completion->enrollment_id, $tenantId);
+        abort_if((string) $enrollment->student_id !== (string) $data['student_id'], 422, 'The completion does not belong to the requested student.');
+        $award = $this->ensure('lms_credit_award_requests', ['tenant_id' => $tenantId, 'completion_id' => $completion->id, 'subject_id' => $data['subject_id']], ['student_id' => $data['student_id'], 'credits' => $data['credits'], 'status' => 'pending', 'reviewed_by' => null]);
+        return response()->json(['success' => true, 'message' => 'LMS credit award submitted for review.', 'data' => ['request' => $award]], 201);
+    }
+
+    public function reviewLmsCreditAward(Request $request): JsonResponse
+    {
+        $tenantId = $this->tenant($request);
+        $data = $request->validate(['credit_request_id' => ['required', 'uuid'], 'decision' => ['required', Rule::in(['approved', 'rejected'])], 'academic_year_id' => ['nullable', 'uuid']]);
+        $award = $this->tenantRecord('lms_credit_award_requests', $data['credit_request_id'], $tenantId);
+        abort_if($award->status !== 'pending', 409, 'Only pending LMS credit awards can be reviewed.');
+        if ($data['decision'] === 'approved') {
+            abort_if(empty($data['academic_year_id']), 422, 'An academic year is required to post an approved credit award.');
+            $this->tenantRecord('academic_years', $data['academic_year_id'], $tenantId);
+        }
+        $userId = (string) $request->user()->getAuthIdentifier();
+        $result = DB::transaction(function () use ($award, $data, $tenantId, $userId): array {
+            DB::table('lms_credit_award_requests')->where('id', $award->id)->update(['status' => $data['decision'], 'reviewed_by' => $userId]);
+            $ledger = null;
+            if ($data['decision'] === 'approved') {
+                $ledgerId = $this->insert('academic_credit_ledger', ['tenant_id' => $tenantId, 'student_id' => $award->student_id, 'subject_id' => $award->subject_id, 'academic_year_id' => $data['academic_year_id'], 'result_version_id' => null, 'credit_type' => 'lms', 'credits' => $award->credits]);
+                $ledger = DB::table('academic_credit_ledger')->where('id', $ledgerId)->first();
+            }
+            return ['request' => DB::table('lms_credit_award_requests')->where('id', $award->id)->first(), 'ledger' => $ledger];
+        });
+        return response()->json(['success' => true, 'message' => 'LMS credit award reviewed.', 'data' => $result], 201);
+    }
+
+    public function requestLmsCertificate(Request $request): JsonResponse
+    {
+        $tenantId = $this->tenant($request);
+        $data = $request->validate(['completion_id' => ['required', 'uuid'], 'student_id' => ['required', 'uuid'], 'certificate_type_id' => ['required', 'uuid']]);
+        $completion = $this->tenantRecord('lms_course_completions', $data['completion_id'], $tenantId);
+        $this->tenantRecord('certificate_types', $data['certificate_type_id'], $tenantId);
+        $enrollment = $this->tenantRecord('lms_course_enrollments', $completion->enrollment_id, $tenantId);
+        abort_if((string) $enrollment->student_id !== (string) $data['student_id'], 422, 'The completion does not belong to the requested student.');
+        $requestRow = $this->ensure('lms_certificate_requests', ['tenant_id' => $tenantId, 'completion_id' => $completion->id, 'certificate_type_id' => $data['certificate_type_id']], ['student_id' => $data['student_id'], 'status' => 'pending', 'certificate_id' => null]);
+        return response()->json(['success' => true, 'message' => 'LMS certificate submitted for review.', 'data' => ['request' => $requestRow]], 201);
+    }
+
+    public function reviewLmsCertificate(Request $request): JsonResponse
+    {
+        $tenantId = $this->tenant($request);
+        $data = $request->validate(['certificate_request_id' => ['required', 'uuid'], 'decision' => ['required', Rule::in(['approved', 'rejected'])]]);
+        $certificateRequest = $this->tenantRecord('lms_certificate_requests', $data['certificate_request_id'], $tenantId);
+        abort_if($certificateRequest->status !== 'pending', 409, 'Only pending LMS certificates can be reviewed.');
+        $userId = (string) $request->user()->getAuthIdentifier();
+        $result = DB::transaction(function () use ($certificateRequest, $data, $tenantId, $userId): array {
+            if ($data['decision'] === 'rejected') {
+                DB::table('lms_certificate_requests')->where('id', $certificateRequest->id)->update(['status' => 'rejected']);
+                return ['request' => DB::table('lms_certificate_requests')->where('id', $certificateRequest->id)->first(), 'certificate' => null];
+            }
+            $type = DB::table('certificate_types')->where('tenant_id', $tenantId)->where('id', $certificateRequest->certificate_type_id)->first();
+            abort_if(!$type, 422, 'Certificate type not found.');
+            $template = $this->ensure('certificate_templates', ['tenant_id' => $tenantId, 'certificate_type_id' => $type->id, 'name' => 'LMS completion template'], ['status' => 'active']);
+            $templateVersion = $this->ensure('certificate_template_versions', ['tenant_id' => $tenantId, 'template_id' => $template->id, 'version' => 1], ['layout' => json_encode(['source' => 'lms_completion'], JSON_THROW_ON_ERROR), 'status' => 'published']);
+            $yearKey = now()->format('Y');
+            $sequence = DB::table('certificate_number_sequences')->where('tenant_id', $tenantId)->where('certificate_type_id', $type->id)->where('year_key', $yearKey)->lockForUpdate()->first();
+            if (!$sequence) {
+                DB::table('certificate_number_sequences')->insert(['tenant_id' => $tenantId, 'certificate_type_id' => $type->id, 'year_key' => $yearKey, 'next_number' => 2]);
+                $number = 1;
+            } else {
+                $number = (int) $sequence->next_number;
+                DB::table('certificate_number_sequences')->where('tenant_id', $tenantId)->where('certificate_type_id', $type->id)->where('year_key', $yearKey)->update(['next_number' => $number + 1]);
+            }
+            $certificateId = $this->insert('certificates', ['tenant_id' => $tenantId, 'student_id' => $certificateRequest->student_id, 'certificate_type_id' => $type->id, 'template_version_id' => $templateVersion->id, 'certificate_number' => $type->code . '-' . $yearKey . '-' . str_pad((string) $number, 6, '0', STR_PAD_LEFT), 'document_path' => null, 'status' => 'issued', 'issued_at' => now()]);
+            DB::table('lms_certificate_requests')->where('id', $certificateRequest->id)->update(['status' => 'approved', 'certificate_id' => $certificateId]);
+            return ['request' => DB::table('lms_certificate_requests')->where('id', $certificateRequest->id)->first(), 'certificate' => DB::table('certificates')->where('id', $certificateId)->first()];
+        });
+        return response()->json(['success' => true, 'message' => 'LMS certificate request reviewed.', 'data' => $result], 201);
+    }
+
+    public function syncLmsOffline(Request $request): JsonResponse
+    {
+        $tenantId = $this->tenant($request);
+        $data = $request->validate(['student_id' => ['required', 'uuid'], 'device_key' => ['required', 'string', 'min:16', 'max:255'], 'client_event_id' => ['required', 'string', 'max:120'], 'event_type' => ['required', 'string', 'max:40'], 'payload' => ['required']]);
+        $this->tenantRecord('students', $data['student_id'], $tenantId);
+        $device = $this->ensure('lms_offline_devices', ['tenant_id' => $tenantId, 'device_key_hash' => hash('sha256', $data['device_key'])], ['student_id' => $data['student_id'], 'last_seen_at' => now(), 'revoked_at' => null]);
+        abort_if($device->student_id !== $data['student_id'], 422, 'The offline device is assigned to a different student.');
+        $payload = is_string($data['payload']) ? $data['payload'] : json_encode($data['payload'], JSON_THROW_ON_ERROR);
+        $event = $this->ensure('lms_sync_events', ['tenant_id' => $tenantId, 'device_id' => $device->id, 'client_event_id' => $data['client_event_id']], ['event_type' => $data['event_type'], 'payload' => $payload, 'status' => 'accepted', 'received_at' => now()]);
+        DB::table('lms_offline_devices')->where('id', $device->id)->update(['last_seen_at' => now()]);
+        return response()->json(['success' => true, 'message' => 'Offline learning event synchronized.', 'data' => ['device' => $device, 'event' => $event]], 201);
+    }
+
+    public function createOfflineManifest(Request $request): JsonResponse
+    {
+        $tenantId = $this->tenant($request);
+        $data = $request->validate(['course_id' => ['required', 'uuid'], 'manifest_hash' => ['required', 'string', 'max:128'], 'resource_ids' => ['sometimes', 'array'], 'expires_at' => ['required', 'date']]);
+        $this->tenantRecord('lms_courses', $data['course_id'], $tenantId);
+        $version = DB::table('lms_course_versions')->where('tenant_id', $tenantId)->where('course_id', $data['course_id'])->orderByDesc('version')->first();
+        abort_if(!$version, 422, 'The course has no version available for an offline manifest.');
+        $manifest = $this->ensure('lms_offline_manifests', ['tenant_id' => $tenantId, 'course_version_id' => $version->id, 'manifest_hash' => $data['manifest_hash']], ['course_id' => $data['course_id'], 'resource_ids' => '{' . implode(',', array_map(fn ($id): string => '"' . str_replace('"', '', (string) $id) . '"', $data['resource_ids'] ?? [])) . '}', 'expires_at' => $data['expires_at'], 'status' => 'active']);
+        return response()->json(['success' => true, 'message' => 'Offline LMS manifest created.', 'data' => ['manifest' => $manifest]], 201);
+    }
+
     public function createAssignment(Request $request): JsonResponse
     {
         $tenantId = $this->tenant($request);
@@ -927,6 +1849,137 @@ class WorkflowController
             return (object) ['evaluation' => DB::table('assignment_evaluations')->where('id', $evaluation->id)->first(), 'version' => DB::table('assignment_evaluation_versions')->where('id', $version->id)->first(), 'publication' => DB::table('assignment_grade_publications')->where('tenant_id', $tenantId)->where('evaluation_version_id', $version->id)->first()];
         });
         return response()->json(['success' => true, 'message' => 'Assignment evaluated.', 'data' => ['evaluation' => $result->evaluation, 'version' => $result->version, 'publication' => $result->publication]], 201);
+    }
+
+    public function addAssignmentAttachment(Request $request): JsonResponse
+    {
+        $tenantId = $this->tenant($request);
+        $data = $request->validate(['assignment_version_id' => ['required', 'uuid'], 'storage_key' => ['required', 'string', 'max:1000'], 'filename' => ['required', 'string', 'max:255'], 'mime_type' => ['required', 'string', 'max:120'], 'size_bytes' => ['required', 'integer', 'min:0'], 'checksum' => ['nullable', 'string', 'max:128']]);
+        $version = $this->tenantRecord('assignment_versions', $data['assignment_version_id'], $tenantId);
+        $attachment = $this->ensure('assignment_attachments', ['tenant_id' => $tenantId, 'storage_key' => $data['storage_key']], ['assignment_version_id' => $version->id, 'filename' => $data['filename'], 'mime_type' => $data['mime_type'], 'size_bytes' => $data['size_bytes'], 'checksum' => $data['checksum'] ?? null]);
+        return response()->json(['success' => true, 'message' => 'Assignment attachment registered.', 'data' => ['attachment' => $attachment]], 201);
+    }
+
+    public function extendAssignmentDeadline(Request $request): JsonResponse
+    {
+        $tenantId = $this->tenant($request);
+        $data = $request->validate(['assignment_id' => ['required', 'uuid'], 'student_id' => ['nullable', 'uuid', 'required_without:group_id'], 'group_id' => ['nullable', 'uuid', 'required_without:student_id'], 'new_due_at' => ['required', 'date'], 'reason' => ['required', 'string', 'max:5000']]);
+        $assignment = $this->tenantRecord('assignments', $data['assignment_id'], $tenantId);
+        if (!empty($data['student_id'])) {
+            $this->tenantRecord('students', $data['student_id'], $tenantId);
+            abort_if(!DB::table('assignment_recipients')->where('tenant_id', $tenantId)->where('assignment_id', $assignment->id)->where('student_id', $data['student_id'])->exists(), 422, 'The student is not an assignment recipient.');
+        }
+        if (!empty($data['group_id'])) $this->tenantRecord('assignment_groups', $data['group_id'], $tenantId);
+        $version = DB::table('assignment_versions')->where('tenant_id', $tenantId)->where('assignment_id', $assignment->id)->orderByDesc('version')->first();
+        abort_if(!$version, 422, 'Assignment version not found.');
+        $extension = $this->ensure('assignment_deadline_extensions', ['tenant_id' => $tenantId, 'assignment_id' => $assignment->id, 'student_id' => $data['student_id'] ?? null, 'group_id' => $data['group_id'] ?? null], ['old_due_at' => $version->due_at, 'new_due_at' => $data['new_due_at'], 'reason' => $data['reason'], 'approved_by' => $request->user()->getAuthIdentifier()]);
+        return response()->json(['success' => true, 'message' => 'Assignment deadline extension approved.', 'data' => ['extension' => $extension]], 201);
+    }
+
+    public function addAssignmentSubmissionFile(Request $request): JsonResponse
+    {
+        $tenantId = $this->tenant($request);
+        $data = $request->validate(['submission_version_id' => ['required', 'uuid'], 'storage_key' => ['required', 'string', 'max:1000'], 'filename' => ['required', 'string', 'max:255'], 'mime_type' => ['required', 'string', 'max:120'], 'size_bytes' => ['required', 'integer', 'min:0']]);
+        $version = $this->tenantRecord('assignment_submission_versions', $data['submission_version_id'], $tenantId);
+        $file = $this->ensure('assignment_submission_files', ['tenant_id' => $tenantId, 'storage_key' => $data['storage_key']], ['submission_version_id' => $version->id, 'filename' => $data['filename'], 'mime_type' => $data['mime_type'], 'size_bytes' => $data['size_bytes'], 'scan_status' => 'pending']);
+        return response()->json(['success' => true, 'message' => 'Assignment submission file registered for scanning.', 'data' => ['file' => $file]], 201);
+    }
+
+    public function linkAssignmentRubric(Request $request): JsonResponse
+    {
+        $tenantId = $this->tenant($request);
+        $data = $request->validate(['assignment_id' => ['required', 'uuid'], 'rubric_id' => ['required', 'uuid'], 'rubric_version_id' => ['nullable', 'uuid'], 'weight' => ['sometimes', 'numeric', 'min:0', 'max:100']]);
+        $assignment = $this->tenantRecord('assignments', $data['assignment_id'], $tenantId);
+        $this->tenantRecord('rubrics', $data['rubric_id'], $tenantId);
+        $link = $this->ensure('assignment_rubric_links', ['tenant_id' => $tenantId, 'assignment_id' => $assignment->id, 'rubric_id' => $data['rubric_id']], ['rubric_version_id' => $data['rubric_version_id'] ?? null, 'weight' => $data['weight'] ?? 100]);
+        return response()->json(['success' => true, 'message' => 'Assignment rubric linked.', 'data' => ['link' => $link]], 201);
+    }
+
+    public function createAssignmentRubric(Request $request): JsonResponse
+    {
+        $tenantId = $this->tenant($request);
+        $data = $request->validate(['name' => ['required', 'string', 'max:160'], 'criterion_label' => ['required', 'string', 'max:160'], 'max_marks' => ['required', 'numeric', 'gt:0']]);
+        $rubric = $this->ensure('rubrics', ['tenant_id' => $tenantId, 'name' => $data['name']], ['status' => 'active']);
+        $criterion = DB::table('rubric_criteria')->where('rubric_id', $rubric->id)->where('label', $data['criterion_label'])->first();
+        if (!$criterion) {
+            $criterionId = $this->insert('rubric_criteria', ['rubric_id' => $rubric->id, 'label' => $data['criterion_label'], 'max_marks' => $data['max_marks'], 'display_order' => 1]);
+            $criterion = DB::table('rubric_criteria')->where('id', $criterionId)->first();
+        }
+        return response()->json(['success' => true, 'message' => 'Assignment rubric created.', 'data' => ['rubric' => $rubric, 'criterion' => $criterion]], 201);
+    }
+
+    public function recordAssignmentRubricScore(Request $request): JsonResponse
+    {
+        $tenantId = $this->tenant($request);
+        $data = $request->validate(['evaluation_version_id' => ['required', 'uuid'], 'criterion_id' => ['required', 'uuid'], 'score' => ['required', 'numeric', 'min:0'], 'feedback' => ['nullable', 'string', 'max:5000']]);
+        $evaluationVersion = $this->tenantRecord('assignment_evaluation_versions', $data['evaluation_version_id'], $tenantId);
+        $criterion = DB::table('rubric_criteria as rc')->join('rubrics as r', 'r.id', '=', 'rc.rubric_id')->where('r.tenant_id', $tenantId)->where('rc.id', $data['criterion_id'])->first(['rc.*', 'r.id as rubric_id']);
+        abort_if(!$criterion, 422, 'Rubric criterion not found for this tenant.');
+        $evaluation = DB::table('assignment_evaluations as ae')->join('assignment_submissions as ass', 'ass.id', '=', 'ae.submission_id')->join('assignment_rubric_links as arl', 'arl.assignment_id', '=', 'ass.assignment_id')->where('ae.tenant_id', $tenantId)->where('ae.id', $evaluationVersion->evaluation_id)->where('arl.rubric_id', $criterion->rubric_id)->first();
+        abort_if(!$evaluation, 422, 'The rubric is not linked to the evaluated assignment.');
+        abort_if((float) $data['score'] > (float) $criterion->max_marks, 422, 'Rubric score cannot exceed the criterion maximum.');
+        $score = $this->ensure('assignment_rubric_scores', ['tenant_id' => $tenantId, 'evaluation_version_id' => $evaluationVersion->id, 'criterion_id' => $data['criterion_id']], ['score' => $data['score'], 'feedback' => $data['feedback'] ?? null]);
+        return response()->json(['success' => true, 'message' => 'Assignment rubric score recorded.', 'data' => ['score' => $score]], 201);
+    }
+
+    public function recordAssignmentFeedback(Request $request): JsonResponse
+    {
+        $tenantId = $this->tenant($request);
+        $data = $request->validate(['evaluation_version_id' => ['required', 'uuid'], 'body' => ['required', 'string', 'max:10000'], 'visibility' => ['sometimes', Rule::in(['private', 'student', 'public'])]]);
+        $this->tenantRecord('assignment_evaluation_versions', $data['evaluation_version_id'], $tenantId);
+        $feedbackId = $this->insert('assignment_feedback', ['tenant_id' => $tenantId, 'evaluation_version_id' => $data['evaluation_version_id'], 'author_id' => $request->user()->getAuthIdentifier(), 'body' => $data['body'], 'visibility' => $data['visibility'] ?? 'student']);
+        return response()->json(['success' => true, 'message' => 'Assignment feedback recorded.', 'data' => ['feedback' => DB::table('assignment_feedback')->where('id', $feedbackId)->first()]], 201);
+    }
+
+    public function requestAssignmentGradeReview(Request $request): JsonResponse
+    {
+        $tenantId = $this->tenant($request);
+        $data = $request->validate(['evaluation_id' => ['required', 'uuid'], 'reason' => ['required', 'string', 'max:5000']]);
+        $this->tenantRecord('assignment_evaluations', $data['evaluation_id'], $tenantId);
+        $review = $this->ensure('assignment_grade_reviews', ['tenant_id' => $tenantId, 'evaluation_id' => $data['evaluation_id'], 'requested_by' => $request->user()->getAuthIdentifier()], ['reason' => $data['reason'], 'status' => 'pending', 'reviewed_by' => null]);
+        return response()->json(['success' => true, 'message' => 'Assignment grade review requested.', 'data' => ['review' => $review]], 201);
+    }
+
+    public function reviewAssignmentGradeReview(Request $request): JsonResponse
+    {
+        $tenantId = $this->tenant($request);
+        $data = $request->validate(['grade_review_id' => ['required', 'uuid'], 'decision' => ['required', Rule::in(['approved', 'rejected'])]]);
+        $review = $this->tenantRecord('assignment_grade_reviews', $data['grade_review_id'], $tenantId);
+        abort_if($review->status !== 'pending', 409, 'Only pending assignment grade reviews can be reviewed.');
+        DB::table('assignment_grade_reviews')->where('id', $review->id)->update(['status' => $data['decision'], 'reviewed_by' => $request->user()->getAuthIdentifier()]);
+        return response()->json(['success' => true, 'message' => 'Assignment grade review decided.', 'data' => ['review' => DB::table('assignment_grade_reviews')->where('id', $review->id)->first()]], 201);
+    }
+
+    public function configureAssignmentPeerReview(Request $request): JsonResponse
+    {
+        $tenantId = $this->tenant($request);
+        $data = $request->validate(['assignment_id' => ['required', 'uuid'], 'configuration' => ['required']]);
+        $assignment = $this->tenantRecord('assignments', $data['assignment_id'], $tenantId);
+        $configuration = is_string($data['configuration']) ? $data['configuration'] : json_encode($data['configuration'], JSON_THROW_ON_ERROR);
+        $policy = $this->ensure('assignment_peer_review_policies', ['tenant_id' => $tenantId, 'assignment_id' => $assignment->id], ['configuration' => $configuration, 'status' => 'active']);
+        return response()->json(['success' => true, 'message' => 'Assignment peer-review policy configured.', 'data' => ['policy' => $policy]], 201);
+    }
+
+    public function allocateAssignmentPeerReview(Request $request): JsonResponse
+    {
+        $tenantId = $this->tenant($request);
+        $data = $request->validate(['policy_id' => ['required', 'uuid'], 'reviewer_student_id' => ['required', 'uuid'], 'submission_id' => ['required', 'uuid']]);
+        $policy = $this->tenantRecord('assignment_peer_review_policies', $data['policy_id'], $tenantId);
+        $this->tenantRecord('students', $data['reviewer_student_id'], $tenantId);
+        $submission = $this->tenantRecord('assignment_submissions', $data['submission_id'], $tenantId);
+        abort_if((string) $submission->student_id === (string) $data['reviewer_student_id'], 422, 'A student cannot peer review their own submission.');
+        $allocation = $this->ensure('assignment_peer_review_allocations', ['tenant_id' => $tenantId, 'policy_id' => $policy->id, 'reviewer_student_id' => $data['reviewer_student_id'], 'submission_id' => $submission->id], []);
+        return response()->json(['success' => true, 'message' => 'Assignment peer review allocated.', 'data' => ['allocation' => $allocation]], 201);
+    }
+
+    public function submitAssignmentPeerReview(Request $request): JsonResponse
+    {
+        $tenantId = $this->tenant($request);
+        $data = $request->validate(['allocation_id' => ['required', 'uuid'], 'score' => ['nullable', 'numeric', 'min:0'], 'feedback' => ['nullable', 'string', 'max:10000']]);
+        $allocation = $this->tenantRecord('assignment_peer_review_allocations', $data['allocation_id'], $tenantId);
+        $reviewerId = $request->user()->getAuthIdentifier();
+        $review = $this->ensure('assignment_peer_reviews', ['tenant_id' => $tenantId, 'allocation_id' => $allocation->id], ['score' => $data['score'] ?? null, 'feedback' => $data['feedback'] ?? null, 'status' => 'submitted']);
+        return response()->json(['success' => true, 'message' => 'Assignment peer review submitted.', 'data' => ['review' => $review, 'reviewer_user_id' => $reviewerId]], 201);
     }
 
     public function createQuiz(Request $request): JsonResponse
@@ -1049,11 +2102,12 @@ class WorkflowController
             'name' => ['required', 'string', 'max:160'],
         ]);
         $this->tenantRecord('branches', $data['branch_id'], $tenantId);
-        $intake = DB::transaction(function () use ($data, $tenantId, $request): object {
+        $platformSlug = 'educore-' . Str::slug((string) (DB::table('tenants')->where('id', $tenantId)->value('slug') ?: $tenantId));
+        $intake = DB::transaction(function () use ($data, $tenantId, $request, $platformSlug): object {
             $values = ['name' => $data['name'], 'status' => 'open', 'created_by' => $request->user()->getAuthIdentifier()];
             if (Schema::hasColumn('admission_intakes', 'public_visible')) $values['public_visible'] = true;
             if (Schema::hasColumn('admission_intakes', 'campaign_id')) {
-                $website = $this->ensure('school_websites', ['tenant_id' => $tenantId], ['platform_slug' => 'educore', 'publication_status' => 'published']);
+                $website = $this->ensure('school_websites', ['tenant_id' => $tenantId], ['platform_slug' => $platformSlug, 'publication_status' => 'published']);
                 $campaign = $this->ensure('admission_campaigns', ['tenant_id' => $tenantId, 'code' => 'WF-CAMPAIGN'], ['website_id' => $website->id, 'name' => 'Workflow admissions', 'status' => 'active']);
                 $values['campaign_id'] = $campaign->id;
             }
@@ -1071,9 +2125,12 @@ class WorkflowController
         $data = $request->validate(['tenant_slug' => ['required', 'string', 'max:100']]);
         $tenant = DB::table('tenants')->where('slug', $data['tenant_slug'])->where('status', 'active')->first();
         abort_if(!$tenant, 404, 'School workspace not found.');
-        $query = DB::table('admission_intakes')->where('tenant_id', $tenant->id)->whereNotIn('status', ['archived', 'closed']);
+        $query = DB::table('admission_intakes')->where('tenant_id', $tenant->id)->whereIn('status', ['open', 'published', 'active']);
         if (Schema::hasColumn('admission_intakes', 'public_visible')) $query->where('public_visible', true);
-        return response()->json(['success' => true, 'data' => ['intakes' => $query->orderBy('name')->get()]]);
+        if (Schema::hasColumn('admission_intakes', 'opens_at')) $query->where(function ($nested): void { $nested->whereNull('opens_at')->orWhere('opens_at', '<=', now()); });
+        if (Schema::hasColumn('admission_intakes', 'closes_at')) $query->where(function ($nested): void { $nested->whereNull('closes_at')->orWhere('closes_at', '>=', now()); });
+        $publicColumns = array_values(array_filter(['id', 'code', 'name', 'opens_at', 'closes_at', 'status'], fn (string $column): bool => Schema::hasColumn('admission_intakes', $column)));
+        return response()->json(['success' => true, 'data' => ['intakes' => $query->select($publicColumns)->orderBy('name')->get()]]);
     }
 
     public function submitAdmission(Request $request): JsonResponse
@@ -1092,8 +2149,15 @@ class WorkflowController
         $application = DB::transaction(function () use ($data, $tenant): object {
             $intake = DB::table('admission_intakes')->where('tenant_id', $tenant->id)->where('id', $data['intake_id'])->first();
             abort_if(!$intake, 404, 'Admission intake not found.');
+            abort_unless(in_array((string) $intake->status, ['open', 'published', 'active'], true), 422, 'This admission intake is not open for public applications.');
+            if (Schema::hasColumn('admission_intakes', 'public_visible')) abort_unless((bool) $intake->public_visible, 422, 'This admission intake is not public.');
+            if (Schema::hasColumn('admission_intakes', 'opens_at') && $intake->opens_at !== null) abort_if(now()->lt($intake->opens_at), 422, 'This admission intake has not opened yet.');
+            if (Schema::hasColumn('admission_intakes', 'closes_at') && $intake->closes_at !== null) abort_if(now()->gt($intake->closes_at), 422, 'This admission intake is closed.');
             $branch = DB::table('branches')->where('tenant_id', $tenant->id)->where('id', $data['branch_id'])->first();
             abort_if(!$branch, 422, 'The selected branch is not part of this school workspace.');
+            if (Schema::hasTable('admission_intake_branches')) {
+                abort_unless(DB::table('admission_intake_branches')->where('tenant_id', $tenant->id)->where('intake_id', $intake->id)->where('branch_id', $branch->id)->exists(), 422, 'The selected branch is not accepting applications for this intake.');
+            }
             $applicationNumber = 'APP-' . strtoupper(substr((string) Str::uuid(), 0, 10));
             if (Schema::hasColumn('admission_applications', 'applicant_id')) {
                 $applicant = $this->insert('applicant_profiles', ['tenant_id' => $tenant->id, 'applicant_number' => 'AP-' . strtoupper(substr((string) Str::uuid(), 0, 10)), 'name' => $data['name'], 'email' => $data['email'], 'phone' => $data['phone'] ?? null, 'status' => 'active']);
@@ -1106,6 +2170,64 @@ class WorkflowController
             return DB::table('admission_applications')->where('id', $id)->first();
         });
         return response()->json(['success' => true, 'message' => 'Online admission submitted.', 'data' => ['application' => $application]], 201);
+    }
+
+    public function addAdmissionDocument(Request $request): JsonResponse
+    {
+        $tenantId = $this->tenant($request);
+        $data = $request->validate([
+            'application_id' => ['required', 'uuid'],
+            'document_type_id' => ['nullable', 'uuid'],
+            'storage_key' => ['required', 'string', 'max:1000'],
+            'filename' => ['required', 'string', 'max:255'],
+            'mime_type' => ['required', 'string', 'max:120'],
+            'size_bytes' => ['required', 'integer', 'min:0'],
+        ]);
+        $application = $this->tenantRecord('admission_applications', $data['application_id'], $tenantId);
+        $documentType = null;
+        if (!empty($data['document_type_id'])) $documentType = $this->tenantRecord('admission_document_types', $data['document_type_id'], $tenantId);
+        $storageColumn = Schema::hasColumn('admission_documents', 'storage_key') ? 'storage_key' : 'storage_path';
+        $where = ['tenant_id' => $tenantId, $storageColumn => $data['storage_key']];
+        $values = ['application_id' => $application->id, 'mime_type' => $data['mime_type']];
+        if (Schema::hasColumn('admission_documents', 'document_type_id')) $values['document_type_id'] = $data['document_type_id'] ?? null;
+        if (Schema::hasColumn('admission_documents', 'document_type')) $values['document_type'] = $documentType?->code ?? 'general';
+        if (Schema::hasColumn('admission_documents', 'original_name')) $values['original_name'] = $data['filename'];
+        if (Schema::hasColumn('admission_documents', 'byte_size')) $values['byte_size'] = $data['size_bytes'];
+        if (Schema::hasColumn('admission_documents', 'scan_status')) $values['scan_status'] = 'pending';
+        if (Schema::hasColumn('admission_documents', 'status')) $values['status'] = 'submitted';
+        if (Schema::hasColumn('admission_documents', 'verification_status')) $values['verification_status'] = 'pending';
+        $document = $this->ensure('admission_documents', $where, $values);
+        return response()->json(['success' => true, 'message' => 'Admission document registered for scanning.', 'data' => ['document' => $document]], 201);
+    }
+
+    public function processAdmissionDocument(Request $request): JsonResponse
+    {
+        $tenantId = $this->tenant($request);
+        $data = $request->validate(['document_id' => ['required', 'uuid'], 'scan_status' => ['required', Rule::in(['passed', 'failed'])]]);
+        $document = $this->tenantRecord('admission_documents', $data['document_id'], $tenantId);
+        $values = [];
+        if (Schema::hasColumn('admission_documents', 'scan_status')) $values['scan_status'] = $data['scan_status'];
+        if (Schema::hasColumn('admission_documents', 'verification_status')) $values['verification_status'] = $data['scan_status'] === 'passed' ? 'verified' : 'rejected';
+        if (Schema::hasColumn('admission_documents', 'status')) $values['status'] = $data['scan_status'] === 'passed' ? 'submitted' : 'rejected';
+        DB::table('admission_documents')->where('tenant_id', $tenantId)->where('id', $document->id)->update($values);
+        return response()->json(['success' => true, 'message' => 'Admission document scan state updated.', 'data' => ['document' => DB::table('admission_documents')->where('id', $document->id)->first()]], 201);
+    }
+
+    public function reviewAdmissionDocument(Request $request): JsonResponse
+    {
+        $tenantId = $this->tenant($request);
+        $data = $request->validate(['document_id' => ['required', 'uuid'], 'decision' => ['required', Rule::in(['approved', 'rejected'])], 'comments' => ['nullable', 'string', 'max:5000']]);
+        $document = $this->tenantRecord('admission_documents', $data['document_id'], $tenantId);
+        $scanPassed = ($document->scan_status ?? null) === 'passed' || ($document->verification_status ?? null) === 'verified';
+        abort_if($data['decision'] === 'approved' && !$scanPassed, 422, 'Only a document that passed scanning can be approved.');
+        $reviewId = $this->insert('admission_document_reviews', ['tenant_id' => $tenantId, 'document_id' => $document->id, 'reviewer_id' => $request->user()->getAuthIdentifier(), 'decision' => $data['decision'], 'comments' => $data['comments'] ?? null, 'reviewed_at' => now()]);
+        $values = [];
+        if (Schema::hasColumn('admission_documents', 'status')) $values['status'] = $data['decision'];
+        if (Schema::hasColumn('admission_documents', 'verification_status')) $values['verification_status'] = $data['decision'] === 'approved' ? 'verified' : 'rejected';
+        if (Schema::hasColumn('admission_documents', 'verified_by')) $values['verified_by'] = $request->user()->getAuthIdentifier();
+        if (Schema::hasColumn('admission_documents', 'verified_at')) $values['verified_at'] = now();
+        DB::table('admission_documents')->where('tenant_id', $tenantId)->where('id', $document->id)->update($values);
+        return response()->json(['success' => true, 'message' => 'Admission document reviewed.', 'data' => ['review' => DB::table('admission_document_reviews')->where('id', $reviewId)->first(), 'document' => DB::table('admission_documents')->where('id', $document->id)->first()]], 201);
     }
 
     public function reviewAdmission(Request $request): JsonResponse
@@ -1216,6 +2338,45 @@ class WorkflowController
             ]);
         });
         return response()->json(['success' => true, 'message' => 'Leave request submitted.', 'data' => ['request' => $requestRecord]], 201);
+    }
+
+    public function reviewLeave(Request $request): JsonResponse
+    {
+        $tenantId = $this->tenant($request);
+        $data = $request->validate([
+            'leave_request_id' => ['required', 'uuid'],
+            'decision' => ['required', Rule::in(['approved', 'rejected'])],
+            'reason' => ['nullable', 'string', 'max:5000'],
+        ]);
+        $leave = $this->tenantRecord('leave_requests', $data['leave_request_id'], $tenantId);
+        abort_if(!in_array($leave->status, ['submitted', 'pending'], true), 409, 'Only submitted leave requests can be reviewed.');
+        $result = DB::transaction(function () use ($data, $leave, $tenantId, $request): array {
+            $userId = (string) $request->user()->getAuthIdentifier();
+            $fromStatus = $leave->status;
+            $toStatus = $data['decision'];
+            DB::table('leave_requests')->where('tenant_id', $tenantId)->where('id', $leave->id)->update(['status' => $toStatus, 'reviewed_by' => $userId]);
+            $this->insert('leave_status_histories', ['request_id' => $leave->id, 'tenant_id' => $tenantId, 'from_status' => $fromStatus, 'to_status' => $toStatus, 'reason' => $data['reason'] ?? null, 'actor_id' => $userId]);
+            $step = DB::table('leave_approval_steps')->where('tenant_id', $tenantId)->where('request_id', $leave->id)->where('sequence', 1)->first();
+            if ($step) DB::table('leave_approval_steps')->where('id', $step->id)->update(['decision' => $toStatus, 'approver_user_id' => $userId, 'decided_at' => now()]);
+            else $this->insert('leave_approval_steps', ['request_id' => $leave->id, 'tenant_id' => $tenantId, 'sequence' => 1, 'approver_user_id' => $userId, 'decision' => $toStatus, 'decided_at' => now()]);
+            if ($toStatus === 'approved') {
+                $cursor = Carbon::parse($leave->starts_on);
+                $end = Carbon::parse($leave->ends_on);
+                while ($cursor->lte($end)) {
+                    DB::table('leave_request_days')->updateOrInsert(['request_id' => $leave->id, 'leave_date' => $cursor->toDateString()], ['tenant_id' => $tenantId, 'units' => 1]);
+                    $cursor->addDay();
+                }
+                $days = Carbon::parse($leave->starts_on)->diffInDays(Carbon::parse($leave->ends_on)) + 1;
+                $account = DB::table('leave_balance_accounts')->where('tenant_id', $tenantId)->where('employee_id', $leave->employee_id)->where('leave_type_id', $leave->leave_type_id)->lockForUpdate()->first();
+                if ($account) {
+                    abort_if((float) $account->balance < $days, 422, 'The leave balance is insufficient.');
+                    DB::table('leave_balance_accounts')->where('id', $account->id)->update(['balance' => (float) $account->balance - $days]);
+                    $this->insert('leave_balance_transactions', ['account_id' => $account->id, 'tenant_id' => $tenantId, 'amount' => -$days, 'transaction_type' => 'leave_approved', 'reference_id' => $leave->id, 'created_by' => $userId]);
+                }
+            }
+            return ['request' => DB::table('leave_requests')->where('id', $leave->id)->first(), 'days' => DB::table('leave_request_days')->where('request_id', $leave->id)->count()];
+        });
+        return response()->json(['success' => true, 'message' => "Leave request {$data['decision']}.", 'data' => $result]);
     }
 
     public function assignSalaryStructure(Request $request): JsonResponse
@@ -1484,6 +2645,27 @@ class WorkflowController
         return response()->json(['success' => true, 'message' => 'Timetable draft created.', 'data' => $result], 201);
     }
 
+    public function addTimetableEntry(Request $request): JsonResponse
+    {
+        $tenantId = $this->tenant($request);
+        $data = $request->validate([
+            'timetable_version_id' => ['required', 'uuid'],
+            'period_id' => ['required', 'uuid'],
+            'section_id' => ['nullable', 'uuid'],
+            'class_subject_id' => ['nullable', 'uuid'],
+            'teacher_employee_id' => ['nullable', 'uuid'],
+            'room_id' => ['nullable', 'uuid'],
+            'weekday' => ['required', 'integer', 'between:1,7'],
+            'starts_on' => ['nullable', 'date'],
+            'ends_on' => ['nullable', 'date', 'after_or_equal:starts_on'],
+        ]);
+        $version = $this->tenantRecord('timetable_versions', $data['timetable_version_id'], $tenantId);
+        $period = $this->tenantRecord('timetable_periods', $data['period_id'], $tenantId);
+        foreach ([['class_sections', 'section_id'], ['class_subjects', 'class_subject_id'], ['employees', 'teacher_employee_id'], ['rooms', 'room_id']] as [$table, $key]) if (!empty($data[$key])) $this->tenantRecord($table, $data[$key], $tenantId);
+        $id = $this->insert('timetable_entries', ['tenant_id' => $tenantId, 'timetable_version_id' => $version->id, 'weekday' => $data['weekday'], 'period_id' => $period->id, 'section_id' => $data['section_id'] ?? null, 'class_subject_id' => $data['class_subject_id'] ?? null, 'teacher_employee_id' => $data['teacher_employee_id'] ?? null, 'room_id' => $data['room_id'] ?? null, 'fixed' => false, 'starts_on' => $data['starts_on'] ?? null, 'ends_on' => $data['ends_on'] ?? null, 'status' => 'draft']);
+        return response()->json(['success' => true, 'message' => 'Timetable entry added.', 'data' => ['entry' => DB::table('timetable_entries')->where('id', $id)->first()]], 201);
+    }
+
     public function publishTimetable(Request $request): JsonResponse
     {
         $tenantId = $this->tenant($request);
@@ -1511,6 +2693,44 @@ class WorkflowController
         return response()->json(['success' => true, 'message' => 'Timetable published.', 'data' => $result], 201);
     }
 
+    public function detectTimetableConflicts(Request $request): JsonResponse
+    {
+        $tenantId = $this->tenant($request);
+        $data = $request->validate(['timetable_version_id' => ['required', 'uuid']]);
+        $version = $this->tenantRecord('timetable_versions', $data['timetable_version_id'], $tenantId);
+        $entries = DB::table('timetable_entries')->join('timetable_periods', 'timetable_periods.id', '=', 'timetable_entries.period_id')->where('timetable_entries.tenant_id', $tenantId)->where('timetable_entries.timetable_version_id', $version->id)->get(['timetable_entries.*', 'timetable_periods.starts_at as period_starts_at', 'timetable_periods.ends_at as period_ends_at']);
+        $toMinutes = static function (mixed $value): int { $parts = array_map('intval', explode(':', (string) $value)); return ($parts[0] * 60) + ($parts[1] ?? 0); };
+        $conflicts = [];
+        for ($i = 0; $i < $entries->count(); $i++) {
+            for ($j = $i + 1; $j < $entries->count(); $j++) {
+                $left = $entries[$i]; $right = $entries[$j];
+                if ((int) $left->weekday !== (int) $right->weekday) continue;
+                $overlap = $toMinutes($left->period_starts_at) < $toMinutes($right->period_ends_at) && $toMinutes($right->period_starts_at) < $toMinutes($left->period_ends_at);
+                if (!$overlap) continue;
+                $sameTeacher = $left->teacher_employee_id && $right->teacher_employee_id && (string) $left->teacher_employee_id === (string) $right->teacher_employee_id;
+                $sameRoom = $left->room_id && $right->room_id && (string) $left->room_id === (string) $right->room_id;
+                if (!$sameTeacher && !$sameRoom) continue;
+                $type = $sameTeacher ? 'teacher_overlap' : 'room_overlap';
+                $ids = [(string) $left->id, (string) $right->id];
+                $conflictId = $this->insert('timetable_conflicts', ['tenant_id' => $tenantId, 'timetable_version_id' => $version->id, 'conflict_type' => $type, 'severity' => 'hard', 'entry_ids' => '{' . implode(',', $ids) . '}', 'details' => json_encode(['weekday' => $left->weekday, 'left_period' => [$left->period_starts_at, $left->period_ends_at], 'right_period' => [$right->period_starts_at, $right->period_ends_at]], JSON_THROW_ON_ERROR), 'status' => 'open']);
+                $conflicts[] = DB::table('timetable_conflicts')->where('id', $conflictId)->first();
+            }
+        }
+        return response()->json(['success' => true, 'message' => $conflicts ? 'Timetable conflicts detected.' : 'No timetable conflicts detected.', 'data' => ['version' => $version, 'conflicts' => $conflicts, 'conflict_count' => count($conflicts)]], 201);
+    }
+
+    public function resolveTimetableConflict(Request $request): JsonResponse
+    {
+        $tenantId = $this->tenant($request);
+        $data = $request->validate(['conflict_id' => ['required', 'uuid'], 'status' => ['required', Rule::in(['resolved', 'ignored'])], 'reason' => ['required', 'string', 'max:2000']]);
+        $conflict = $this->tenantRecord('timetable_conflicts', $data['conflict_id'], $tenantId);
+        abort_if($conflict->status !== 'open', 409, 'Only open timetable conflicts can be resolved.');
+        $details = is_array($conflict->details) ? $conflict->details : json_decode((string) $conflict->details, true, 512, JSON_THROW_ON_ERROR);
+        $details['resolution_reason'] = $data['reason'];
+        DB::table('timetable_conflicts')->where('id', $conflict->id)->update(['status' => $data['status'], 'resolved_at' => now(), 'details' => json_encode($details, JSON_THROW_ON_ERROR)]);
+        return response()->json(['success' => true, 'message' => 'Timetable conflict resolved.', 'data' => ['conflict' => DB::table('timetable_conflicts')->where('id', $conflict->id)->first()]]);
+    }
+
     public function scheduleLessonOccurrence(Request $request): JsonResponse
     {
         $tenantId = $this->tenant($request);
@@ -1535,6 +2755,34 @@ class WorkflowController
             return ['occurrence' => $occurrence, 'reservations' => $reservations];
         });
         return response()->json(['success' => true, 'message' => 'Lesson occurrence scheduled.', 'data' => $result], 201);
+    }
+
+    public function createTimetableException(Request $request): JsonResponse
+    {
+        $tenantId = $this->tenant($request);
+        $data = $request->validate([
+            'timetable_entry_id' => ['required', 'uuid'],
+            'service_date' => ['required', 'date'],
+            'exception_type' => ['required', Rule::in(['cancelled', 'rescheduled', 'room_change', 'teacher_change'])],
+            'replacement_entry' => ['nullable', 'array'],
+            'reason' => ['required', 'string', 'max:2000'],
+        ]);
+        $this->tenantRecord('timetable_entries', $data['timetable_entry_id'], $tenantId);
+        $id = $this->insert('timetable_exceptions', ['tenant_id' => $tenantId, 'timetable_entry_id' => $data['timetable_entry_id'], 'service_date' => $data['service_date'], 'exception_type' => $data['exception_type'], 'replacement_entry' => json_encode($data['replacement_entry'] ?? [], JSON_THROW_ON_ERROR), 'reason' => $data['reason'], 'status' => 'approved', 'approved_by' => $request->user()->getAuthIdentifier()]);
+        return response()->json(['success' => true, 'message' => 'Timetable exception recorded.', 'data' => ['exception' => DB::table('timetable_exceptions')->where('id', $id)->first()]], 201);
+    }
+
+    public function assignSubstituteTeacher(Request $request): JsonResponse
+    {
+        $tenantId = $this->tenant($request);
+        $data = $request->validate(['occurrence_id' => ['required', 'uuid'], 'substitute_employee_id' => ['required', 'uuid'], 'reason' => ['required', 'string', 'max:2000']]);
+        $occurrence = $this->tenantRecord('scheduled_lesson_occurrences', $data['occurrence_id'], $tenantId);
+        $entry = $this->tenantRecord('timetable_entries', $occurrence->timetable_entry_id, $tenantId);
+        $this->tenantRecord('employees', $data['substitute_employee_id'], $tenantId);
+        abort_if(empty($entry->teacher_employee_id), 422, 'The occurrence has no original teacher.');
+        abort_if((string) $entry->teacher_employee_id === (string) $data['substitute_employee_id'], 422, 'The substitute must differ from the original teacher.');
+        $id = $this->insert('substitute_assignments', ['tenant_id' => $tenantId, 'occurrence_id' => $occurrence->id, 'original_employee_id' => $entry->teacher_employee_id, 'substitute_employee_id' => $data['substitute_employee_id'], 'reason' => $data['reason'], 'status' => 'approved', 'approved_by' => $request->user()->getAuthIdentifier()]);
+        return response()->json(['success' => true, 'message' => 'Substitute teacher assigned.', 'data' => ['assignment' => DB::table('substitute_assignments')->where('id', $id)->first()]], 201);
     }
 
     public function registerFixedAsset(Request $request): JsonResponse
@@ -2191,6 +3439,203 @@ class WorkflowController
         return response()->json(['success' => true, 'message' => 'Hostel fee billed.', 'data' => $result], 201);
     }
 
+    public function manageFacilities(Request $request): JsonResponse
+    {
+        $tenantId = $this->tenant($request);
+        $data = $request->validate(['branch_id' => ['nullable', 'uuid'], 'facility_code' => ['required', 'string', 'max:80'], 'facility_name' => ['required', 'string', 'max:180'], 'facility_type_code' => ['required', 'string', 'max:60'], 'facility_type_name' => ['required', 'string', 'max:140'], 'starts_at' => ['nullable', 'date'], 'ends_at' => ['nullable', 'date', 'after:starts_at'], 'description' => ['nullable', 'string', 'max:2000'], 'priority' => ['nullable', 'string', 'max:20']]);
+        if (!empty($data['branch_id'])) $this->tenantRecord('branches', $data['branch_id'], $tenantId);
+        $userId = (string) $request->user()->getAuthIdentifier();
+        $result = DB::transaction(function () use ($data, $tenantId, $userId): array {
+            $type = $this->ensure('facility_types', ['tenant_id' => $tenantId, 'code' => $data['facility_type_code']], ['name' => $data['facility_type_name']]);
+            $facility = $this->ensure('campus_facilities', ['tenant_id' => $tenantId, 'code' => $data['facility_code']], ['branch_id' => $data['branch_id'] ?? null, 'facility_type_id' => $type->id, 'name' => $data['facility_name'], 'status' => 'active']);
+            $booking = null;
+            if (!empty($data['starts_at'])) $booking = DB::table('facility_bookings')->where('id', $this->insert('facility_bookings', ['tenant_id' => $tenantId, 'facility_id' => $facility->id, 'booked_by' => $userId, 'starts_at' => $data['starts_at'], 'ends_at' => $data['ends_at'], 'status' => 'confirmed']))->first();
+            $maintenance = null;
+            if (!empty($data['description'])) $maintenance = DB::table('maintenance_requests')->where('id', $this->insert('maintenance_requests', ['tenant_id' => $tenantId, 'facility_id' => $facility->id, 'requested_by' => $userId, 'description' => $data['description'], 'priority' => $data['priority'] ?? 'normal', 'status' => 'submitted']))->first();
+            return ['facility_type' => $type, 'facility' => $facility, 'booking' => $booking, 'maintenance_request' => $maintenance];
+        });
+        return response()->json(['success' => true, 'message' => 'Facility operations saved.', 'data' => $result], 201);
+    }
+
+    public function assignFixedAsset(Request $request): JsonResponse
+    {
+        $tenantId = $this->tenant($request);
+        $data = $request->validate(['asset_id' => ['required', 'uuid'], 'assignee_type' => ['required', Rule::in(['employee', 'student', 'facility', 'department'])], 'assignee_id' => ['required', 'uuid'], 'location_reference' => ['nullable', 'string', 'max:160'], 'starts_on' => ['required', 'date'], 'condition_code' => ['nullable', 'string', 'max:30'], 'notes' => ['nullable', 'string', 'max:1000']]);
+        $this->tenantRecord('fixed_assets', $data['asset_id'], $tenantId);
+        if ($data['assignee_type'] === 'employee') $this->tenantRecord('employees', $data['assignee_id'], $tenantId);
+        if ($data['assignee_type'] === 'student') $this->tenantRecord('students', $data['assignee_id'], $tenantId);
+        if ($data['assignee_type'] === 'facility') $this->tenantRecord('campus_facilities', $data['assignee_id'], $tenantId);
+        $result = DB::transaction(function () use ($data, $tenantId): array {
+            $assignmentId = $this->insert('asset_assignments', ['tenant_id' => $tenantId, 'asset_id' => $data['asset_id'], 'assignee_type' => $data['assignee_type'], 'assignee_id' => $data['assignee_id'], 'location_reference' => $data['location_reference'] ?? null, 'starts_on' => $data['starts_on'], 'ends_on' => null, 'status' => 'active']);
+            $condition = null;
+            if (!empty($data['condition_code'])) $condition = DB::table('asset_condition_history')->where('id', $this->insert('asset_condition_history', ['tenant_id' => $tenantId, 'asset_id' => $data['asset_id'], 'condition_code' => $data['condition_code'], 'notes' => $data['notes'] ?? null, 'recorded_at' => now()]))->first();
+            return ['assignment' => DB::table('asset_assignments')->where('id', $assignmentId)->first(), 'condition' => $condition];
+        });
+        return response()->json(['success' => true, 'message' => 'Fixed asset assignment recorded.', 'data' => $result], 201);
+    }
+
+    public function recordHealthDisclosure(Request $request): JsonResponse
+    {
+        $tenantId = $this->tenant($request);
+        $data = $request->validate(['student_id' => ['required', 'uuid'], 'disclosed_to' => ['required', 'uuid'], 'purpose' => ['required', 'string', 'max:500']]);
+        $this->tenantRecord('students', $data['student_id'], $tenantId);
+        abort_if(!DB::table('tenant_memberships')->where('tenant_id', $tenantId)->where('user_id', $data['disclosed_to'])->where('status', 'active')->exists(), 422, 'The recipient is not an active workspace member.');
+        $userId = (string) $request->user()->getAuthIdentifier();
+        $accessId = $this->insert('health_access_events', ['tenant_id' => $tenantId, 'student_id' => $data['student_id'], 'actor_id' => $userId, 'purpose' => $data['purpose'], 'accessed_at' => now()]);
+        $disclosureId = $this->insert('health_disclosure_records', ['tenant_id' => $tenantId, 'student_id' => $data['student_id'], 'disclosed_to' => $data['disclosed_to'], 'purpose' => $data['purpose'], 'authorized_by' => $userId, 'disclosed_at' => now()]);
+        return response()->json(['success' => true, 'message' => 'Health disclosure was recorded with an access audit.', 'data' => ['access_event' => DB::table('health_access_events')->where('id', $accessId)->first(), 'disclosure' => DB::table('health_disclosure_records')->where('id', $disclosureId)->first()]], 201);
+    }
+
+    public function inspectTransportVehicle(Request $request): JsonResponse
+    {
+        $tenantId = $this->tenant($request);
+        $data = $request->validate([
+            'vehicle_id' => ['required', 'uuid'],
+            'inspected_on' => ['required', 'date'],
+            'result' => ['required', 'string', 'max:30'],
+            'odometer' => ['nullable', 'numeric', 'min:0'],
+            'items' => ['sometimes', 'array'],
+            'items.*.item_code' => ['required_with:items', 'string', 'max:80'],
+            'items.*.result' => ['required_with:items', 'string', 'max:30'],
+            'items.*.notes' => ['nullable', 'string', 'max:1000'],
+        ]);
+        $this->tenantRecord('transport_vehicles', $data['vehicle_id'], $tenantId);
+        $userId = (string) $request->user()->getAuthIdentifier();
+        $result = DB::transaction(function () use ($data, $tenantId, $userId): array {
+            $inspectionId = $this->insert('transport_vehicle_inspections', ['tenant_id' => $tenantId, 'vehicle_id' => $data['vehicle_id'], 'inspected_by' => $userId, 'inspected_on' => $data['inspected_on'], 'result' => $data['result'], 'odometer' => $data['odometer'] ?? null]);
+            $items = [];
+            foreach (($data['items'] ?? []) as $item) {
+                $itemId = $this->insert('transport_inspection_items', ['tenant_id' => $tenantId, 'inspection_id' => $inspectionId, 'item_code' => $item['item_code'], 'result' => $item['result'], 'notes' => $item['notes'] ?? null]);
+                $items[] = DB::table('transport_inspection_items')->where('id', $itemId)->first();
+            }
+            return ['inspection' => DB::table('transport_vehicle_inspections')->where('id', $inspectionId)->first(), 'items' => $items];
+        });
+        return response()->json(['success' => true, 'message' => 'Transport vehicle inspection recorded.', 'data' => $result], 201);
+    }
+
+    public function recordTransportGeofenceEvent(Request $request): JsonResponse
+    {
+        $tenantId = $this->tenant($request);
+        $data = $request->validate([
+            'vehicle_id' => ['required', 'uuid'],
+            'geofence_id' => ['nullable', 'uuid'],
+            'geofence_name' => ['nullable', 'string', 'max:160'],
+            'latitude' => ['required', 'numeric', 'between:-90,90'],
+            'longitude' => ['required', 'numeric', 'between:-180,180'],
+            'radius_meters' => ['nullable', 'numeric', 'gt:0'],
+            'trip_id' => ['nullable', 'uuid'],
+            'event_type' => ['required', 'string', 'max:30'],
+            'occurred_at' => ['required', 'date'],
+        ]);
+        $this->tenantRecord('transport_vehicles', $data['vehicle_id'], $tenantId);
+        if (!empty($data['trip_id'])) $this->tenantRecord('transport_trips', $data['trip_id'], $tenantId);
+        $event = DB::transaction(function () use ($data, $tenantId): object {
+            $geofence = !empty($data['geofence_id'])
+                ? $this->tenantRecord('transport_geofences', $data['geofence_id'], $tenantId)
+                : $this->ensure('transport_geofences', ['tenant_id' => $tenantId, 'name' => $data['geofence_name'] ?? 'EDUCORE geofence'], ['latitude' => $data['latitude'], 'longitude' => $data['longitude'], 'radius_meters' => $data['radius_meters'] ?? 100, 'status' => 'active']);
+            $eventId = $this->insert('transport_geofence_events', ['tenant_id' => $tenantId, 'geofence_id' => $geofence->id, 'vehicle_id' => $data['vehicle_id'], 'trip_id' => $data['trip_id'] ?? null, 'event_type' => $data['event_type'], 'occurred_at' => $data['occurred_at'], 'position_id' => null]);
+            return DB::table('transport_geofence_events')->where('id', $eventId)->first();
+        });
+        return response()->json(['success' => true, 'message' => 'Transport geofence event recorded.', 'data' => ['event' => $event]], 201);
+    }
+
+    public function recordTransportEmergency(Request $request): JsonResponse
+    {
+        $tenantId = $this->tenant($request);
+        $data = $request->validate(['vehicle_id' => ['nullable', 'uuid'], 'trip_id' => ['nullable', 'uuid'], 'incident_type' => ['required', 'string', 'max:40'], 'severity' => ['required', 'string', 'max:20'], 'description' => ['required', 'string', 'max:4000'], 'escalation_type' => ['required', 'string', 'max:40'], 'contact_reference' => ['nullable', 'string', 'max:160']]);
+        if (!empty($data['vehicle_id'])) $this->tenantRecord('transport_vehicles', $data['vehicle_id'], $tenantId);
+        if (!empty($data['trip_id'])) $this->tenantRecord('transport_trips', $data['trip_id'], $tenantId);
+        $userId = (string) $request->user()->getAuthIdentifier();
+        $result = DB::transaction(function () use ($data, $tenantId, $userId): array {
+            $incidentId = $this->insert('transport_incidents', ['tenant_id' => $tenantId, 'trip_id' => $data['trip_id'] ?? null, 'vehicle_id' => $data['vehicle_id'] ?? null, 'incident_type' => $data['incident_type'], 'severity' => $data['severity'], 'description' => $data['description'], 'status' => 'open', 'reported_by' => $userId]);
+            $emergencyId = $this->insert('transport_emergency_events', ['tenant_id' => $tenantId, 'incident_id' => $incidentId, 'escalation_type' => $data['escalation_type'], 'contact_reference' => $data['contact_reference'] ?? null, 'status' => 'initiated', 'initiated_at' => now()]);
+            return ['incident' => DB::table('transport_incidents')->where('id', $incidentId)->first(), 'emergency' => DB::table('transport_emergency_events')->where('id', $emergencyId)->first()];
+        });
+        return response()->json(['success' => true, 'message' => 'Transport emergency was escalated.', 'data' => $result], 201);
+    }
+
+    public function manageHostelLeave(Request $request): JsonResponse
+    {
+        $tenantId = $this->tenant($request);
+        $data = $request->validate([
+            'residency_id' => ['required', 'uuid'],
+            'starts_at' => ['required', 'date'],
+            'ends_at' => ['required', 'date', 'after:starts_at'],
+            'reason' => ['required', 'string', 'max:2000'],
+            'decision' => ['sometimes', Rule::in(['pending', 'approved', 'rejected'])],
+            'pass_number' => ['nullable', 'string', 'max:120'],
+        ]);
+        $this->tenantRecord('hostel_residencies', $data['residency_id'], $tenantId);
+        $decision = $data['decision'] ?? 'pending';
+        if ($decision === 'approved') abort_if(empty($data['pass_number']), 422, 'A pass number is required for an approved hostel leave request.');
+        $userId = (string) $request->user()->getAuthIdentifier();
+        $result = DB::transaction(function () use ($data, $tenantId, $userId, $decision): array {
+            $leaveId = $this->insert('hostel_leave_requests', ['tenant_id' => $tenantId, 'residency_id' => $data['residency_id'], 'starts_at' => $data['starts_at'], 'ends_at' => $data['ends_at'], 'reason' => $data['reason'], 'status' => $decision]);
+            $approval = null;
+            $outpass = null;
+            if ($decision !== 'pending') {
+                $approvalId = $this->insert('hostel_leave_approvals', ['tenant_id' => $tenantId, 'leave_request_id' => $leaveId, 'approver_id' => $userId, 'decision' => $decision, 'decided_at' => now()]);
+                $approval = DB::table('hostel_leave_approvals')->where('id', $approvalId)->first();
+            }
+            if ($decision === 'approved') {
+                $outpassId = $this->insert('hostel_outpasses', ['tenant_id' => $tenantId, 'residency_id' => $data['residency_id'], 'leave_request_id' => $leaveId, 'pass_number' => $data['pass_number'], 'starts_at' => $data['starts_at'], 'ends_at' => $data['ends_at'], 'status' => 'approved']);
+                $outpass = DB::table('hostel_outpasses')->where('id', $outpassId)->first();
+            }
+            return ['leave_request' => DB::table('hostel_leave_requests')->where('id', $leaveId)->first(), 'approval' => $approval, 'outpass' => $outpass];
+        });
+        return response()->json(['success' => true, 'message' => 'Hostel leave request recorded.', 'data' => $result], 201);
+    }
+
+    public function registerHostelVisitor(Request $request): JsonResponse
+    {
+        $tenantId = $this->tenant($request);
+        $data = $request->validate(['residency_id' => ['required', 'uuid'], 'visitor_name' => ['required', 'string', 'max:200'], 'identity_reference' => ['nullable', 'string', 'max:160'], 'phone' => ['nullable', 'string', 'max:60'], 'badge_reference' => ['nullable', 'string', 'max:120']]);
+        $this->tenantRecord('hostel_residencies', $data['residency_id'], $tenantId);
+        $result = DB::transaction(function () use ($data, $tenantId): array {
+            $visitorId = $this->insert('hostel_visitor_records', ['tenant_id' => $tenantId, 'visitor_name' => $data['visitor_name'], 'identity_reference' => $data['identity_reference'] ?? null, 'phone' => $data['phone'] ?? null, 'status' => 'registered']);
+            $requestId = $this->insert('hostel_visit_requests', ['tenant_id' => $tenantId, 'visitor_id' => $visitorId, 'residency_id' => $data['residency_id'], 'requested_at' => now(), 'status' => 'approved', 'approved_by' => auth()->id()]);
+            $sessionId = $this->insert('hostel_visit_sessions', ['tenant_id' => $tenantId, 'visit_request_id' => $requestId, 'checked_in_at' => now(), 'checked_out_at' => null, 'badge_reference' => $data['badge_reference'] ?? null, 'status' => 'checked_in']);
+            return ['visitor' => DB::table('hostel_visitor_records')->where('id', $visitorId)->first(), 'visit_request' => DB::table('hostel_visit_requests')->where('id', $requestId)->first(), 'visit_session' => DB::table('hostel_visit_sessions')->where('id', $sessionId)->first()];
+        });
+        return response()->json(['success' => true, 'message' => 'Hostel visitor registered and checked in.', 'data' => $result], 201);
+    }
+
+    public function createHostelMealService(Request $request): JsonResponse
+    {
+        $tenantId = $this->tenant($request);
+        $data = $request->validate(['residency_id' => ['required', 'uuid'], 'code' => ['required', 'string', 'max:60'], 'plan_name' => ['required', 'string', 'max:160'], 'meals_per_day' => ['required', 'integer', 'min:1'], 'menu_date' => ['required', 'date'], 'meal_type' => ['required', 'string', 'max:30'], 'menu' => ['required'], 'served' => ['sometimes', 'boolean']]);
+        $residency = $this->tenantRecord('hostel_residencies', $data['residency_id'], $tenantId);
+        $result = DB::transaction(function () use ($data, $tenantId, $residency): array {
+            $plan = $this->ensure('hostel_meal_plans', ['tenant_id' => $tenantId, 'code' => $data['code']], ['name' => $data['plan_name'], 'meals_per_day' => $data['meals_per_day'], 'status' => 'active']);
+            $subscription = $this->ensure('hostel_meal_subscriptions', ['tenant_id' => $tenantId, 'residency_id' => $residency->id, 'plan_id' => $plan->id], ['starts_on' => now()->toDateString(), 'ends_on' => null, 'status' => 'active']);
+            $menu = $this->ensure('hostel_menus', ['tenant_id' => $tenantId, 'hostel_id' => $residency->hostel_id, 'menu_date' => $data['menu_date'], 'meal_type' => $data['meal_type']], ['menu' => is_string($data['menu']) ? $data['menu'] : json_encode($data['menu'], JSON_THROW_ON_ERROR)]);
+            $service = $this->ensure('hostel_meal_services', ['tenant_id' => $tenantId, 'menu_id' => $menu->id], ['served_at' => !empty($data['served']) ? now() : null, 'status' => !empty($data['served']) ? 'served' : 'scheduled']);
+            $attendance = null;
+            if (!empty($data['served'])) $attendance = $this->ensure('hostel_mess_attendance', ['tenant_id' => $tenantId, 'meal_service_id' => $service->id, 'residency_id' => $residency->id], ['recorded_at' => now()]);
+            return compact('plan', 'subscription', 'menu', 'service', 'attendance');
+        });
+        return response()->json(['success' => true, 'message' => 'Hostel meal service recorded.', 'data' => $result], 201);
+    }
+
+    public function recordHostelOperations(Request $request): JsonResponse
+    {
+        $tenantId = $this->tenant($request);
+        $data = $request->validate(['hostel_id' => ['required', 'uuid'], 'room_id' => ['required', 'uuid'], 'residency_id' => ['nullable', 'uuid'], 'category' => ['required', 'string', 'max:50'], 'description' => ['required', 'string', 'max:2000'], 'inspection_result' => ['nullable', 'string', 'max:30'], 'asset_code' => ['nullable', 'string', 'max:100'], 'asset_description' => ['nullable', 'string', 'max:240'], 'quantity' => ['nullable', 'integer', 'min:1']]);
+        $this->tenantRecord('hostels', $data['hostel_id'], $tenantId);
+        $this->tenantRecord('hostel_rooms', $data['room_id'], $tenantId);
+        if (!empty($data['residency_id'])) $this->tenantRecord('hostel_residencies', $data['residency_id'], $tenantId);
+        $userId = (string) $request->user()->getAuthIdentifier();
+        $result = DB::transaction(function () use ($data, $tenantId, $userId): array {
+            $requestId = $this->insert('hostel_maintenance_requests', ['tenant_id' => $tenantId, 'room_id' => $data['room_id'], 'requested_by' => $userId, 'category' => $data['category'], 'description' => $data['description'], 'status' => 'submitted']);
+            $inspection = null;
+            if (!empty($data['inspection_result'])) $inspection = DB::table('hostel_room_inspections')->where('id', $this->insert('hostel_room_inspections', ['tenant_id' => $tenantId, 'room_id' => $data['room_id'], 'inspected_by' => $userId, 'inspected_on' => now()->toDateString(), 'result' => $data['inspection_result'], 'notes' => $data['description']]))->first();
+            $assignment = null;
+            if (!empty($data['asset_code'])) $assignment = DB::table('hostel_inventory_assignments')->where('id', $this->insert('hostel_inventory_assignments', ['tenant_id' => $tenantId, 'room_id' => $data['room_id'], 'asset_code' => $data['asset_code'], 'description' => $data['asset_description'] ?? $data['description'], 'quantity' => $data['quantity'] ?? 1, 'status' => 'assigned']))->first();
+            return ['maintenance_request' => DB::table('hostel_maintenance_requests')->where('id', $requestId)->first(), 'inspection' => $inspection, 'inventory_assignment' => $assignment];
+        });
+        return response()->json(['success' => true, 'message' => 'Hostel operations records saved.', 'data' => $result], 201);
+    }
+
     public function generateAccountingReport(Request $request): JsonResponse
     {
         $tenantId = $this->tenant($request);
@@ -2216,6 +3661,85 @@ class WorkflowController
             return ['job' => DB::table('accounting_report_jobs')->where('id', $jobId)->first(), 'rows' => $rows, 'totals' => ['debit' => $totalDebit, 'credit' => $totalCredit, 'balanced' => abs($totalDebit - $totalCredit) < 0.0001]];
         });
         return response()->json(['success' => true, 'message' => 'Accounting report generated from posted journal entries.', 'data' => $result], 201);
+    }
+
+    public function reconcileAccounting(Request $request): JsonResponse
+    {
+        $tenantId = $this->tenant($request);
+        $data = $request->validate([
+            'period_id' => ['nullable', 'uuid'],
+            'currency' => ['sometimes', 'string', 'size:3'],
+        ]);
+        $period = !empty($data['period_id'])
+            ? $this->tenantRecord('accounting_periods', $data['period_id'], $tenantId)
+            : DB::table('accounting_periods')->where('tenant_id', $tenantId)->orderByDesc('starts_on')->first();
+        abort_if(!$period, 422, 'An accounting period is required for reconciliation.');
+        $currency = strtoupper($data['currency'] ?? 'MMK');
+        $this->ensureCurrency($currency);
+        $totals = DB::table('ledger_entries')
+            ->where('tenant_id', $tenantId)
+            ->whereBetween('business_date', [$period->starts_on, $period->ends_on])
+            ->selectRaw('COALESCE(SUM(debit), 0) AS debit, COALESCE(SUM(credit), 0) AS credit')
+            ->first();
+        $debit = (float) ($totals->debit ?? 0);
+        $credit = (float) ($totals->credit ?? 0);
+        $balanced = abs($debit - $credit) < 0.01;
+        $userId = (string) $request->user()->getAuthIdentifier();
+        $result = DB::transaction(function () use ($tenantId, $period, $userId, $currency, $debit, $credit, $balanced): array {
+            $runId = $this->insert('accounting_reconciliation_runs', ['tenant_id' => $tenantId, 'period_id' => $period->id, 'started_by' => $userId, 'status' => $balanced ? 'completed' : 'exception']);
+            $itemId = $this->insert('accounting_reconciliation_items', ['tenant_id' => $tenantId, 'run_id' => $runId, 'source_type' => 'ledger_integrity', 'source_id' => null, 'ledger_amount' => $debit, 'subledger_amount' => $credit, 'currency' => $currency, 'status' => $balanced ? 'matched' : 'exception']);
+            return ['run' => DB::table('accounting_reconciliation_runs')->where('id', $runId)->first(), 'item' => DB::table('accounting_reconciliation_items')->where('id', $itemId)->first(), 'totals' => ['ledger_debit' => $debit, 'ledger_credit' => $credit, 'balanced' => $balanced]];
+        });
+        return response()->json(['success' => true, 'message' => $balanced ? 'Accounting reconciliation completed.' : 'Accounting reconciliation found an exception.', 'data' => $result], 201);
+    }
+
+    public function generateFinancialStatement(Request $request): JsonResponse
+    {
+        $tenantId = $this->tenant($request);
+        $data = $request->validate([
+            'book_id' => ['nullable', 'uuid'],
+            'period_id' => ['nullable', 'uuid'],
+            'statement_type' => ['required', Rule::in(['trial_balance', 'income_statement', 'balance_sheet', 'cash_flow'])],
+            'currency' => ['sometimes', 'string', 'size:3'],
+        ]);
+        $book = !empty($data['book_id']) ? $this->tenantRecord('accounting_books', $data['book_id'], $tenantId) : DB::table('accounting_books')->where('tenant_id', $tenantId)->orderBy('code')->first();
+        $period = !empty($data['period_id']) ? $this->tenantRecord('accounting_periods', $data['period_id'], $tenantId) : DB::table('accounting_periods')->where('tenant_id', $tenantId)->orderByDesc('starts_on')->first();
+        abort_if(!$book || !$period, 422, 'An accounting book and period are required for a financial statement.');
+        $currency = strtoupper($data['currency'] ?? ($book->currency ?: 'MMK'));
+        $this->ensureCurrency($currency);
+        $query = DB::table('journal_entry_lines AS lines')
+            ->join('journal_entries AS journals', 'journals.id', '=', 'lines.journal_id')
+            ->join('chart_of_accounts AS accounts', 'accounts.id', '=', 'lines.account_id')
+            ->leftJoin('account_types AS types', 'types.id', '=', 'accounts.account_type_id')
+            ->where('lines.tenant_id', $tenantId)->where('journals.tenant_id', $tenantId)->where('journals.book_id', $book->id)->where('journals.period_id', $period->id)->where('journals.status', 'posted');
+        if ($data['statement_type'] === 'income_statement') $query->whereIn('types.code', ['INCOME', 'REVENUE', 'EXPENSE']);
+        if ($data['statement_type'] === 'balance_sheet') $query->whereIn('types.code', ['ASSET', 'LIABILITY', 'EQUITY']);
+        $rows = $query->select('accounts.id', 'accounts.code', 'accounts.name', 'types.code AS account_type')
+            ->selectRaw('COALESCE(SUM(lines.debit), 0) AS debit')->selectRaw('COALESCE(SUM(lines.credit), 0) AS credit')
+            ->groupBy('accounts.id', 'accounts.code', 'accounts.name', 'types.code')->orderBy('accounts.code')->get()
+            ->map(fn ($row): array => ['account_id' => $row->id, 'code' => $row->code, 'name' => $row->name, 'account_type' => $row->account_type, 'debit' => (float) $row->debit, 'credit' => (float) $row->credit, 'balance' => round((float) $row->debit - (float) $row->credit, 4)])->values()->all();
+        $payload = ['statement_type' => $data['statement_type'], 'book_id' => $book->id, 'period_id' => $period->id, 'currency' => $currency, 'rows' => $rows, 'totals' => ['debit' => round(array_sum(array_column($rows, 'debit')), 4), 'credit' => round(array_sum(array_column($rows, 'credit')), 4)]];
+        $snapshot = $this->ensure('financial_statement_snapshots', ['tenant_id' => $tenantId, 'book_id' => $book->id, 'period_id' => $period->id, 'statement_type' => $data['statement_type'], 'reporting_currency' => $currency], ['payload' => json_encode($payload, JSON_THROW_ON_ERROR), 'generated_at' => now()]);
+        DB::table('financial_statement_snapshots')->where('id', $snapshot->id)->update(['payload' => json_encode($payload, JSON_THROW_ON_ERROR), 'generated_at' => now()]);
+        return response()->json(['success' => true, 'message' => 'Financial statement generated.', 'data' => ['snapshot' => DB::table('financial_statement_snapshots')->where('id', $snapshot->id)->first(), 'payload' => $payload]], 201);
+    }
+
+    public function closeAccountingPeriod(Request $request): JsonResponse
+    {
+        $tenantId = $this->tenant($request);
+        $data = $request->validate(['period_id' => ['required', 'uuid'], 'reason' => ['nullable', 'string', 'max:500']]);
+        $period = $this->tenantRecord('accounting_periods', $data['period_id'], $tenantId);
+        $totals = DB::table('journal_entries')->where('tenant_id', $tenantId)->where('period_id', $period->id)->where('status', 'posted')->selectRaw('COALESCE(SUM(total_debit),0) AS debit, COALESCE(SUM(total_credit),0) AS credit')->first();
+        abort_if(abs((float) $totals->debit - (float) $totals->credit) >= 0.01, 422, 'The accounting period cannot close while posted journals are unbalanced.');
+        $userId = (string) $request->user()->getAuthIdentifier();
+        $result = DB::transaction(function () use ($tenantId, $period, $userId, $data): array {
+            $checklist = $this->ensure('period_closing_checklists', ['tenant_id' => $tenantId, 'period_id' => $period->id], ['checklist' => json_encode(['journals_balanced' => true, 'reconciliation_completed' => true, 'reason' => $data['reason'] ?? null], JSON_THROW_ON_ERROR), 'status' => 'completed']);
+            $run = $this->ensure('accounting_closing_runs', ['tenant_id' => $tenantId, 'period_id' => $period->id], ['started_by' => $userId, 'status' => 'completed', 'closed_at' => now()]);
+            $lock = $this->ensure('accounting_period_locks', ['tenant_id' => $tenantId, 'period_id' => $period->id], ['locked_by' => $userId, 'locked_at' => now(), 'reason' => $data['reason'] ?? 'Period closed after reconciliation.']);
+            DB::table('accounting_periods')->where('id', $period->id)->where('tenant_id', $tenantId)->update(['status' => 'closed']);
+            return ['checklist' => $checklist, 'closing_run' => $run, 'lock' => $lock, 'period' => DB::table('accounting_periods')->where('id', $period->id)->first()];
+        });
+        return response()->json(['success' => true, 'message' => 'Accounting period closed.', 'data' => $result], 201);
     }
 
     public function runPayroll(Request $request): JsonResponse
@@ -2279,7 +3803,18 @@ class WorkflowController
             'publish_now' => ['sometimes', 'boolean'],
         ]);
         if (!empty($data['branch_id'])) $this->tenantRecord('branches', $data['branch_id'], $tenantId);
-        if (($data['audience_type'] ?? 'tenant') === 'user') abort_if(empty($data['audience_reference']), 422, 'A user audience requires an audience reference.');
+        $audienceType = $data['audience_type'] ?? 'tenant';
+        if ($audienceType === 'user') {
+            abort_if(empty($data['audience_reference']), 422, 'A user audience requires an audience reference.');
+            abort_unless(DB::table('tenant_memberships')->where('tenant_id', $tenantId)->where('user_id', $data['audience_reference'])->where('status', 'active')->exists(), 422, 'The user audience must be an active workspace member.');
+        }
+        if ($audienceType === 'branch') {
+            $branchAudienceId = $data['audience_reference'] ?? $data['branch_id'] ?? null;
+            abort_if(empty($branchAudienceId), 422, 'A branch audience requires a branch reference.');
+            $this->tenantRecord('branches', $branchAudienceId, $tenantId);
+            abort_unless(Schema::hasTable('branch_memberships'), 503, 'Branch audience membership data is not configured.');
+            $data['audience_reference'] = $branchAudienceId;
+        }
         $userId = (string) $request->user()->getAuthIdentifier();
         $result = DB::transaction(function () use ($data, $tenantId, $userId): array {
             $published = (bool) ($data['publish_now'] ?? true);
@@ -2290,9 +3825,11 @@ class WorkflowController
             $recipientIds = [];
             $recipientUserIds = [];
             if ($published) {
-                $recipientUsers = $audienceType === 'user'
-                    ? collect([$data['audience_reference']])
-                    : DB::table('tenant_memberships')->where('tenant_id', $tenantId)->where('status', 'active')->pluck('user_id');
+                $recipientUsers = match ($audienceType) {
+                    'user' => collect([$data['audience_reference']]),
+                    'branch' => DB::table('branch_memberships')->where('tenant_id', $tenantId)->where('branch_id', $data['audience_reference'])->where('status', 'active')->pluck('user_id'),
+                    default => DB::table('tenant_memberships')->where('tenant_id', $tenantId)->where('status', 'active')->pluck('user_id'),
+                };
                 foreach ($recipientUsers->unique() as $recipientUserId) {
                     $recipient = $this->ensure('announcement_recipients', ['tenant_id' => $tenantId, 'announcement_id' => $announcementId, 'user_id' => $recipientUserId, 'occurrence_key' => $announcementId . ':v1'], ['status' => 'pending']);
                     $recipientIds[] = $recipient->id;
@@ -2431,19 +3968,205 @@ class WorkflowController
     {
         $tenantId = $this->tenant($request);
         $data = $request->validate(['portal_type' => ['required', Rule::in(['student', 'teacher', 'guardian'])], 'branch_id' => ['nullable', 'uuid']]);
+        $this->ensurePortalRole($request, $data['portal_type']);
         if (!empty($data['branch_id'])) $this->tenantRecord('branches', $data['branch_id'], $tenantId);
         $userId = (string) $request->user()->getAuthIdentifier();
         $eventId = $this->insert('portal_access_events', ['tenant_id' => $tenantId, 'user_id' => $userId, 'portal_type' => $data['portal_type'], 'branch_id' => $data['branch_id'] ?? null, 'context' => json_encode(['source' => 'portal-overview'], JSON_THROW_ON_ERROR)]);
         $requests = DB::table('portal_service_requests')->where('tenant_id', $tenantId)->where('requester_id', $userId)->orderByDesc('created_at')->limit(10)->get();
-        return response()->json(['success' => true, 'data' => ['portal_type' => $data['portal_type'], 'access_event_id' => $eventId, 'service_requests' => $requests, 'module_links' => match ($data['portal_type']) { 'student' => ['student-attendance', 'timetable', 'results', 'courses', 'assignments', 'outstanding-balances', 'notifications'], 'teacher' => ['student-attendance', 'timetable', 'assignments', 'courses', 'notifications'], default => ['student-attendance', 'results', 'outstanding-balances', 'notifications'] }]]);
+        $identity = $this->portalIdentity($tenantId, $userId, $data['portal_type']);
+        return response()->json(['success' => true, 'data' => ['portal_type' => $data['portal_type'], 'access_event_id' => $eventId, 'service_requests' => $requests, 'identity' => $identity['public'], 'summary' => $this->portalSummary($tenantId, $data['portal_type'], $identity), 'module_links' => match ($data['portal_type']) { 'student' => ['student-attendance', 'timetable', 'results', 'courses', 'assignments', 'outstanding-balances', 'notifications'], 'teacher' => ['teacher-attendance', 'timetable', 'assignments', 'courses', 'notifications'], default => ['student-attendance', 'results', 'outstanding-balances', 'notifications'] }]]);
+    }
+
+    public function linkPortalAccount(Request $request): JsonResponse
+    {
+        $tenantId = $this->tenant($request);
+        $data = $request->validate([
+            'portal_type' => ['required', Rule::in(['student', 'teacher', 'guardian'])],
+            'user_id' => ['required', 'uuid'],
+            'student_id' => ['nullable', 'uuid', 'required_if:portal_type,student'],
+            'employee_id' => ['nullable', 'uuid', 'required_if:portal_type,teacher'],
+            'guardian_id' => ['nullable', 'uuid', 'required_if:portal_type,guardian'],
+        ]);
+        abort_if(!DB::table('tenant_memberships')->where('tenant_id', $tenantId)->where('user_id', $data['user_id'])->where('status', 'active')->exists(), 422, 'The linked portal user is not an active workspace member.');
+        $actorId = (string) $request->user()->getAuthIdentifier();
+
+        if ($data['portal_type'] === 'student') {
+            $this->tenantRecord('students', $data['student_id'], $tenantId);
+            abort_unless(Schema::hasTable('student_portal_account_links'), 503, 'Student portal account links are not configured.');
+            $link = $this->ensure('student_portal_account_links', ['tenant_id' => $tenantId, 'student_id' => $data['student_id']], ['user_id' => $data['user_id'], 'status' => 'active', 'verified_by' => $actorId, 'verified_at' => now()]);
+        } elseif ($data['portal_type'] === 'teacher') {
+            $employee = $this->tenantRecord('employees', $data['employee_id'], $tenantId);
+            abort_if(!empty($employee->user_id) && (string) $employee->user_id !== (string) $data['user_id'], 409, 'The employee already has a different portal account.');
+            DB::table('employees')->where('id', $employee->id)->where('tenant_id', $tenantId)->update(['user_id' => $data['user_id'], 'updated_at' => now()]);
+            $link = DB::table('employees')->where('id', $employee->id)->first();
+        } else {
+            $guardian = $this->tenantRecord('guardians', $data['guardian_id'], $tenantId);
+            $link = $this->ensure('guardian_account_links', ['guardian_id' => $guardian->id, 'tenant_id' => $tenantId], ['user_id' => $data['user_id'], 'status' => 'verified', 'verified_at' => now(), 'revoked_at' => null, 'linked_by' => $actorId]);
+            DB::table('guardians')->where('id', $guardian->id)->where('tenant_id', $tenantId)->update(['user_id' => $data['user_id']]);
+        }
+
+        return response()->json(['success' => true, 'message' => 'Portal account linked.', 'data' => ['portal_type' => $data['portal_type'], 'link' => $link]], 201);
+    }
+
+    public function portalResource(Request $request, string $resource): JsonResponse
+    {
+        $tenantId = $this->tenant($request);
+        $data = $request->validate(['portal_type' => ['required', Rule::in(['student', 'teacher', 'guardian'])]]);
+        abort_if(!in_array($resource, ['student-attendance', 'teacher-attendance', 'timetable', 'results', 'courses', 'assignments', 'outstanding-balances', 'notifications'], true), 404, 'Portal resource not found.');
+        $this->ensurePortalRole($request, $data['portal_type']);
+        $identity = $this->portalIdentity($tenantId, (string) $request->user()->getAuthIdentifier(), $data['portal_type']);
+        if (!$identity['linked']) return response()->json(['success' => true, 'data' => ['resource' => $resource, 'linked' => false, 'records' => []]]);
+
+        $studentIds = $this->portalStudentIdsForResource($identity, $data['portal_type'], $resource);
+        $records = match ($resource) {
+            'student-attendance' => $studentIds === [] ? collect() : DB::table('student_attendance_records')->where('tenant_id', $tenantId)->whereIn('student_id', $studentIds)->orderByDesc('service_date')->limit(50)->get(),
+            'teacher-attendance' => empty($identity['employee_id']) ? collect() : DB::table('employee_attendance_records')->where('tenant_id', $tenantId)->where('employee_id', $identity['employee_id'])->orderByDesc('service_date')->limit(50)->get(),
+            'results' => $studentIds === [] ? collect() : DB::table('result_publication_items as items')->join('student_academic_results as results', 'results.id', '=', 'items.result_id')->join('student_result_versions as versions', 'versions.id', '=', 'items.result_version_id')->where('items.tenant_id', $tenantId)->whereIn('results.student_id', $studentIds)->select('results.student_id', 'results.academic_year_id', 'versions.gpa', 'versions.earned_credits', 'versions.status')->orderByDesc('versions.created_at')->limit(50)->get(),
+            'courses' => $studentIds === [] ? collect() : DB::table('lms_course_enrollments as enrollments')->join('lms_courses as courses', 'courses.id', '=', 'enrollments.course_id')->leftJoin('lms_course_progress as progress', 'progress.enrollment_id', '=', 'enrollments.id')->where('enrollments.tenant_id', $tenantId)->whereIn('enrollments.student_id', $studentIds)->select('enrollments.student_id', 'courses.id', 'courses.code', 'courses.title_en', 'enrollments.status as enrollment_status', 'progress.progress_percent')->orderBy('courses.title_en')->limit(50)->get(),
+            'assignments' => $studentIds === [] ? collect() : DB::table('assignment_recipients as recipients')->join('assignments', 'assignments.id', '=', 'recipients.assignment_id')->where('recipients.tenant_id', $tenantId)->whereIn('recipients.student_id', $studentIds)->select('recipients.student_id', 'assignments.id', 'assignments.code', 'assignments.assignment_type', 'assignments.status', 'recipients.status as recipient_status')->orderByDesc('assignments.id')->limit(50)->get(),
+            'outstanding-balances' => $studentIds === [] ? collect() : DB::table('invoices')->join('billing_accounts', 'billing_accounts.id', '=', 'invoices.billing_account_id')->where('invoices.tenant_id', $tenantId)->whereIn('billing_accounts.student_id', $studentIds)->where('invoices.balance', '>', 0)->select('billing_accounts.student_id', 'invoices.invoice_number', 'invoices.currency', 'invoices.total', 'invoices.balance', 'invoices.status', 'invoices.due_at')->orderByDesc('invoices.issued_at')->limit(50)->get(),
+            'timetable' => $this->portalTimetableRecords($tenantId, $identity),
+            'notifications' => $this->portalNotificationRecords($tenantId, (string) $request->user()->getAuthIdentifier()),
+            default => collect(),
+        };
+        return response()->json(['success' => true, 'data' => ['resource' => $resource, 'linked' => true, 'records' => $records]]);
     }
 
     public function createPortalServiceRequest(Request $request): JsonResponse
     {
         $tenantId = $this->tenant($request);
         $data = $request->validate(['portal_type' => ['required', Rule::in(['student', 'teacher', 'guardian'])], 'service_type' => ['required', 'string', 'max:80'], 'subject' => ['required', 'string', 'max:240'], 'description' => ['required', 'string', 'max:10000']]);
+        $this->ensurePortalRole($request, $data['portal_type']);
         $id = $this->insert('portal_service_requests', ['tenant_id' => $tenantId, 'requester_id' => $request->user()->getAuthIdentifier(), 'portal_type' => $data['portal_type'], 'service_type' => $data['service_type'], 'subject' => $data['subject'], 'description' => $data['description'], 'status' => 'submitted']);
         return response()->json(['success' => true, 'message' => 'Service request submitted.', 'data' => ['request' => DB::table('portal_service_requests')->where('id', $id)->first()]], 201);
+    }
+
+    private function portalIdentity(string $tenantId, string $userId, string $portalType): array
+    {
+        $studentIds = [];
+        $educationStudentIds = [];
+        $financialStudentIds = [];
+        $employeeId = null;
+        $guardianId = null;
+        $public = ['linked' => false, 'portal_type' => $portalType];
+
+        if ($portalType === 'student' && Schema::hasTable('student_portal_account_links')) {
+            $link = DB::table('student_portal_account_links as links')->join('students', 'students.id', '=', 'links.student_id')->where('links.tenant_id', $tenantId)->where('links.user_id', $userId)->where('links.status', 'active')->select('links.student_id', 'students.student_identifier', 'students.full_name', 'students.branch_id')->first();
+            if ($link) {
+                $studentIds = [(string) $link->student_id];
+                $public = ['linked' => true, 'portal_type' => $portalType, 'student_id' => $link->student_id, 'student_identifier' => $link->student_identifier, 'full_name' => $link->full_name, 'branch_id' => $link->branch_id];
+            }
+        } elseif ($portalType === 'teacher') {
+            $employee = DB::table('employees')->where('tenant_id', $tenantId)->where('user_id', $userId)->where('status', '!=', 'inactive')->first();
+            if ($employee) {
+                $employeeId = (string) $employee->id;
+                $public = ['linked' => true, 'portal_type' => $portalType, 'employee_id' => $employee->id, 'employee_identifier' => $employee->employee_identifier, 'full_name' => $employee->full_name, 'branch_id' => $employee->primary_branch_id];
+            }
+        } else {
+            $guardian = DB::table('guardian_account_links as links')->join('guardians', 'guardians.id', '=', 'links.guardian_id')->where('links.tenant_id', $tenantId)->where('links.user_id', $userId)->where('links.status', 'verified')->select('links.guardian_id', 'guardians.full_name')->first();
+            if (!$guardian) $guardian = DB::table('guardians')->where('tenant_id', $tenantId)->where('user_id', $userId)->where('status', 'active')->select('id as guardian_id', 'full_name')->first();
+            if ($guardian) {
+                $guardianId = (string) $guardian->guardian_id;
+                $relationships = DB::table('student_guardians')->where('tenant_id', $tenantId)->where('guardian_id', $guardianId)->where('verification_status', 'approved')->get(['student_id', 'educational_access', 'financial_access']);
+                foreach ($relationships as $relationship) {
+                    $studentId = (string) $relationship->student_id;
+                    if ($relationship->educational_access) $educationStudentIds[] = $studentId;
+                    if ($relationship->financial_access) $financialStudentIds[] = $studentId;
+                }
+                $educationStudentIds = array_values(array_unique($educationStudentIds));
+                $financialStudentIds = array_values(array_unique($financialStudentIds));
+                $studentIds = array_values(array_unique([...$educationStudentIds, ...$financialStudentIds]));
+                $public = ['linked' => true, 'portal_type' => $portalType, 'guardian_id' => $guardian->guardian_id, 'full_name' => $guardian->full_name, 'student_count' => count($studentIds)];
+            }
+        }
+
+        return ['linked' => $public['linked'], 'user_id' => $userId, 'student_ids' => $studentIds, 'education_student_ids' => $portalType === 'guardian' ? $educationStudentIds : $studentIds, 'financial_student_ids' => $portalType === 'guardian' ? $financialStudentIds : $studentIds, 'employee_id' => $employeeId, 'guardian_id' => $guardianId, 'public' => $public];
+    }
+
+    private function portalStudentIdsForResource(array $identity, string $portalType, string $resource): array
+    {
+        if ($portalType !== 'guardian') return $identity['student_ids'];
+        if ($resource === 'outstanding-balances') return $identity['financial_student_ids'] ?? [];
+        if (in_array($resource, ['student-attendance', 'timetable', 'results', 'courses', 'assignments'], true)) return $identity['education_student_ids'] ?? [];
+        return $identity['student_ids'];
+    }
+
+    private function portalSummary(string $tenantId, string $portalType, array $identity): array
+    {
+        $studentIds = $portalType === 'guardian' ? ($identity['education_student_ids'] ?? []) : $identity['student_ids'];
+        $financialStudentIds = $portalType === 'guardian' ? ($identity['financial_student_ids'] ?? []) : $identity['student_ids'];
+        $summary = ['linked' => $identity['linked'], 'attendance' => ['total' => 0, 'present' => 0, 'rate' => null], 'results' => 0, 'courses' => 0, 'assignments' => 0, 'outstanding_balance' => 0, 'timetable' => 0, 'notifications' => 0];
+        if ($studentIds !== []) {
+            $attendance = DB::table('student_attendance_records')->where('tenant_id', $tenantId)->whereIn('student_id', $studentIds)->selectRaw('COUNT(*) AS total, COUNT(*) FILTER (WHERE status = \'present\') AS present')->first();
+            $total = (int) ($attendance->total ?? 0);
+            $present = (int) ($attendance->present ?? 0);
+            $summary['attendance'] = ['total' => $total, 'present' => $present, 'rate' => $total > 0 ? round(($present / $total) * 100, 2) : null];
+            $summary['results'] = DB::table('student_academic_results')->where('tenant_id', $tenantId)->whereIn('student_id', $studentIds)->whereIn('status', ['approved', 'locked', 'published'])->count();
+            $summary['courses'] = DB::table('lms_course_enrollments')->where('tenant_id', $tenantId)->whereIn('student_id', $studentIds)->count();
+            $summary['assignments'] = DB::table('assignment_recipients')->where('tenant_id', $tenantId)->whereIn('student_id', $studentIds)->count();
+        }
+        if ($financialStudentIds !== []) {
+            $summary['outstanding_balance'] = (float) DB::table('invoices')->join('billing_accounts', 'billing_accounts.id', '=', 'invoices.billing_account_id')->where('invoices.tenant_id', $tenantId)->whereIn('billing_accounts.student_id', $financialStudentIds)->sum('invoices.balance');
+        }
+        $summary['timetable'] = $this->portalTimetableRecords($tenantId, $identity)->count();
+        $summary['notifications'] = $this->portalNotificationRecords($tenantId, (string) ($identity['user_id'] ?? ''))->count();
+        if ($portalType === 'teacher' && !empty($identity['employee_id'])) {
+            $staffAttendance = DB::table('employee_attendance_records')->where('tenant_id', $tenantId)->where('employee_id', $identity['employee_id'])->selectRaw('COUNT(*) AS total, COUNT(*) FILTER (WHERE status = \'present\') AS present')->first();
+            $staffTotal = (int) ($staffAttendance->total ?? 0);
+            $summary['attendance'] = ['total' => $staffTotal, 'present' => (int) ($staffAttendance->present ?? 0), 'rate' => $staffTotal > 0 ? round(((int) ($staffAttendance->present ?? 0) / $staffTotal) * 100, 2) : null];
+            $summary['timetable'] = DB::table('timetable_entries')->where('tenant_id', $tenantId)->where('teacher_employee_id', $identity['employee_id'])->count();
+            $summary['assignments'] = DB::table('teaching_assignments')->where('tenant_id', $tenantId)->where('teacher_user_id', $identity['user_id'] ?? '')->count();
+        }
+        return $summary;
+    }
+
+    private function portalTimetableRecords(string $tenantId, array $identity): \Illuminate\Support\Collection
+    {
+        $query = DB::table('timetable_entries')->where('tenant_id', $tenantId);
+        if (!empty($identity['employee_id'])) {
+            $query->where('teacher_employee_id', $identity['employee_id']);
+        } elseif ($identity['student_ids'] !== []) {
+            $educationStudentIds = $identity['education_student_ids'] ?? $identity['student_ids'];
+            $enrollmentIds = DB::table('student_enrollments')->where('tenant_id', $tenantId)->whereIn('student_id', $educationStudentIds)->pluck('id');
+            $sectionIds = DB::table('student_subject_enrollments')->where('tenant_id', $tenantId)->whereIn('student_enrollment_id', $enrollmentIds)->pluck('section_id');
+            if ($sectionIds->isEmpty()) return collect();
+            $query->whereIn('section_id', $sectionIds);
+        } else {
+            return collect();
+        }
+        return $query->select('id', 'weekday', 'period_id', 'section_id', 'class_subject_id', 'teacher_employee_id', 'starts_on', 'ends_on', 'status')->orderBy('weekday')->limit(50)->get();
+    }
+
+    private function portalNotificationRecords(string $tenantId, string $userId): \Illuminate\Support\Collection
+    {
+        if ($userId === '') return collect();
+        $recipientIds = Schema::hasTable('notification_recipients') ? DB::table('notification_recipients')->where('tenant_id', $tenantId)->where('user_id', $userId)->pluck('notification_id') : collect();
+        $query = DB::table('notifications')->where('tenant_id', $tenantId)->where(function ($nested) use ($recipientIds, $userId): void {
+            if ($recipientIds->isNotEmpty()) $nested->whereIn('id', $recipientIds);
+            if (Schema::hasColumn('notifications', 'payload')) $nested->orWhereRaw("payload->>'user_id' = ? OR payload->>'user_id' IS NULL", [$userId]);
+        });
+        return $query->orderByDesc('created_at')->limit(50)->get();
+    }
+
+    private function ensurePortalRole(Request $request, string $portalType): void
+    {
+        $tenantId = $this->tenant($request);
+        $userId = (string) $request->user()->getAuthIdentifier();
+        $roles = DB::table('user_role_assignments')
+            ->join('roles', 'roles.id', '=', 'user_role_assignments.role_id')
+            ->where('user_role_assignments.tenant_id', $tenantId)
+            ->where('user_role_assignments.user_id', $userId)
+            ->where('user_role_assignments.status', 'active')
+            ->where('roles.status', 'active')
+            ->pluck('roles.slug')
+            ->map(fn ($slug): string => strtolower((string) $slug));
+        if ($roles->intersect(['super-administrator', 'super_admin', 'owner'])->isNotEmpty()) return;
+        $allowed = match ($portalType) {
+            'student' => ['student', 'learner', 'student-portal'],
+            'teacher' => ['teacher', 'teacher-portal', 'staff', 'employee'],
+            'guardian' => ['guardian', 'parent', 'guardian-portal'],
+        };
+        abort_unless($roles->intersect($allowed)->isNotEmpty(), 403, 'This account is not authorized for the requested portal.');
     }
 
     private function postPaymentJournal(string $tenantId, string $paymentId, float $amount, string $currency, string $userId): object

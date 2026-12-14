@@ -13,8 +13,8 @@ Phase 21 adds the additive hostel and student-accommodation persistence/security
 
 ## Remaining/deferred
 
-Full hostel services/policies, visitor management, leave/outpass, maintenance, dining, notifications, reporting, React/Flutter clients, browser verification, screenshots, and production hostel tests remain deferred. The implemented allocation/roll-call/incident/guardian-handover/emergency-muster/fee baseline is covered by `make acceptance` against a disposable PostgreSQL tenant.
+Full hostel services/policies, notifications, reporting, React/Flutter clients, browser verification, screenshots, and production hostel tests remain deferred. The implemented allocation/roll-call/incident/guardian-handover/emergency-muster/fee, leave/outpass, visitor, dining, maintenance, inspection, and inventory-assignment baseline is covered by `make acceptance` against a disposable PostgreSQL tenant.
 
 ## Decision
 
-**NO-GO for full Phase 22 sign-off.** Runtime allocation, residency, roll-call, and incident persistence are verified; occupancy policy, safety escalation, operations, finance, and reconciliation controls remain incomplete.
+**NO-GO for full Phase 21 sign-off.** Runtime allocation, residency, roll-call, incident, guardian handover, emergency muster, fees, leave/outpass, visitor, dining, maintenance, inspection, and inventory assignment are verified; notifications, full reconciliation, and operational reporting remain incomplete.

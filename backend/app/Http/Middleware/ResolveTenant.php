@@ -37,6 +37,18 @@ class ResolveTenant
         }
 
         $request->attributes->set('tenant_id', $tenantId);
+        $branchId = (string) $request->header('X-Branch-Id', '');
+        if ($branchId !== '') {
+            $branchExists = DB::table('branches')->where('id', $branchId)->where('tenant_id', $tenantId)->exists();
+            if (!$branchExists) {
+                return response()->json([
+                    'success' => false,
+                    'message' => 'The selected branch is not part of this school workspace.',
+                    'code' => 'BRANCH_ACCESS_DENIED',
+                ], 403);
+            }
+            $request->attributes->set('branch_id', $branchId);
+        }
         return $next($request);
     }
 }

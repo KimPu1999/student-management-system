@@ -24,6 +24,13 @@ h1 { font-size: clamp(44px, 7vw, 80px); line-height: .98; letter-spacing: -.05em
 .portal-grid a { display: grid; gap: 8px; text-decoration: none; }
 .portal-grid span { color: #64748b; font-size: 14px; }
 .notice-box { max-width: 1124px; margin: 0 auto 50px; }
+.policy-hero { padding-bottom: 38px; }
+.policy-meta { font-size: 13px !important; color: #94a3b8 !important; }
+.policy-grid { max-width: 1124px; margin: auto; padding: 0 28px 70px; display: grid; grid-template-columns: repeat(2, 1fr); gap: 18px; }
+.policy-section { padding: 24px; background: white; border: 1px solid #e4e9f2; border-radius: 13px; }
+.policy-section h2 { margin: 0 0 10px; font-size: 20px; letter-spacing: -.02em; }
+.policy-section p { color: #475569; line-height: 1.7; font-size: 14px; margin: 0; }
+.policy-section a { color: #4f46e5; font-weight: 700; }
 .contact-form { max-width: 650px; margin: 0 auto 80px; padding: 0 28px; display: grid; gap: 14px; }
 .contact-form label { display: grid; gap: 6px; color: #334155; font-size: 13px; font-weight: 700; }
 .contact-form input, .contact-form textarea, .contact-form select { width: 100%; border: 1px solid #dce3ef; border-radius: 8px; padding: 12px; font: inherit; background: white; }
@@ -49,5 +56,14 @@ h1 { font-size: clamp(44px, 7vw, 80px); line-height: .98; letter-spacing: -.05em
 .portal-login form { display: grid; gap: 12px; }
 .portal-login label { display: grid; gap: 6px; font-size: 13px; font-weight: 700; }
 .portal-login input { border: 1px solid #dce3ef; border-radius: 10px; padding: 11px; font: inherit; }
-@media (max-width: 760px) { .site-header { align-items: flex-start; gap: 18px; } .site-header nav { flex-wrap: wrap; justify-content: flex-end; gap: 10px; } .hero, .page-hero { padding: 90px 18px 70px; } .features, .prose-grid, .portal-grid { grid-template-columns: 1fr; padding: 0 18px; } .notice-box { margin-left: 18px; margin-right: 18px; } .contact-form { padding: 0 18px; } .site-footer { display: block; padding: 60px 18px 24px; } }
+.portal-summary { display: grid; gap: 8px; margin-top: 24px; padding: 16px; background: #f8fafc; border-radius: 12px; color: #475569; font-size: 14px; }
+.portal-summary strong { color: #111827; font-size: 16px; }
+.portal-workspace { display: grid; gap: 12px; align-content: start; }
+.portal-resource-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; }
+.portal-resource { padding: 12px; text-align: left; text-transform: capitalize; border: 1px solid #dce3ef; border-radius: 9px; background: white; color: #312e81; cursor: pointer; font: inherit; }
+.portal-resource-results { display: grid; gap: 8px; }
+.portal-resource-results h3 { margin: 8px 0 0; text-transform: capitalize; }
+.portal-resource-results article { display: grid; gap: 5px; padding: 12px; border: 1px solid #e4e9f2; border-radius: 9px; font-size: 12px; }
+.portal-resource-results article span { color: #64748b; line-height: 1.5; }
+@media (max-width: 760px) { .site-header { align-items: flex-start; gap: 18px; } .site-header nav { flex-wrap: wrap; justify-content: flex-end; gap: 10px; } .hero, .page-hero { padding: 90px 18px 70px; } .features, .prose-grid, .portal-grid, .policy-grid { grid-template-columns: 1fr; padding-left: 18px; padding-right: 18px; } .notice-box { margin-left: 18px; margin-right: 18px; } .contact-form { padding: 0 18px; } .site-footer { display: block; padding: 60px 18px 24px; } }
 @media (max-width: 760px) { .portal-login { grid-template-columns: 1fr; margin-left: 18px; margin-right: 18px; } }

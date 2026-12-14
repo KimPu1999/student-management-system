@@ -15,21 +15,32 @@ class ModuleController
     {
         $tenantId = $request->attributes->get('tenant_id');
         $groups = collect(config('modules.groups', []))->map(function (array $group) use ($tenantId, $request): array {
-            $group['items'] = collect($group['items'])->filter(fn (string $key): bool => $this->canView($key, $request))->map(function (string $key) use ($tenantId): array {
+            $group['items'] = collect($group['items'])->filter(fn (string $key): bool => $this->canView($key, $request))->map(function (string $key) use ($tenantId, $request): array {
                 $definition = config("modules.modules.{$key}", ['title' => $key]);
                 $table = $definition['table'] ?? null;
                 $hasTable = (bool) ($table && Schema::hasTable($table));
                 $columns = $hasTable ? $this->safeColumns($table, $definition['columns'] ?? []) : [];
                 $fields = $hasTable ? $this->safeColumns($table, $definition['fields'] ?? []) : [];
-                $available = ($definition['kind'] ?? null) === 'dashboard'
-                    || ($hasTable && $columns !== []);
+                $hasTenantScope = $hasTable && (($definition['global'] ?? false) === true || Schema::hasColumn($table, 'tenant_id'));
+                $canManage = $this->canManage($key, $request);
+                $available = ($definition['availability'] ?? 'available') !== 'unavailable'
+                    && (in_array(($definition['kind'] ?? null), ['dashboard', 'analytics'], true)
+                    || ($hasTable && $columns !== [] && $hasTenantScope));
+                $unavailableReason = $definition['unavailable_reason'] ?? null;
+                if (!$unavailableReason && $hasTable && !$hasTenantScope && ($definition['kind'] ?? null) !== 'dashboard' && ($definition['kind'] ?? null) !== 'analytics') {
+                    $unavailableReason = 'This module has no tenant-scoped persistence contract.';
+                } elseif (!$unavailableReason && !$hasTable && $table) {
+                    $unavailableReason = 'The configured database table is not available.';
+                }
 
                 return [
                     'key' => $key,
                     'title' => $definition['title'] ?? $key,
-                    'href' => "#module/{$key}",
+                    'href' => ($definition['kind'] ?? null) === 'dashboard' ? '#' : "#module/{$key}",
                     'available' => $available,
-                    'read_only' => empty($fields),
+                    'read_only' => empty($fields) || !$canManage,
+                    'can_manage' => $canManage,
+                    'unavailable_reason' => $unavailableReason,
                     'scope' => $tenantId,
                 ];
             })->values()->all();
@@ -43,6 +54,23 @@ class ModuleController
     public function index(Request $request, string $module): JsonResponse
     {
         $definition = $this->definition($module);
+        if (($definition['availability'] ?? 'available') === 'unavailable') {
+            return $this->unavailable($definition, (string) ($definition['table'] ?? ''), (string) ($definition['unavailable_reason'] ?? 'This module is not configured.'));
+        }
+        if (in_array(($definition['kind'] ?? null), ['dashboard', 'analytics'], true)) {
+            return response()->json([
+                'success' => true,
+                'data' => [
+                    'module' => $module,
+                    'title' => $definition['title'],
+                    'columns' => [],
+                    'fields' => [],
+                    'field_meta' => [],
+                    'read_only' => true,
+                    'rows' => ['data' => [], 'total' => 0, 'current_page' => 1, 'last_page' => 1],
+                ],
+            ]);
+        }
         $table = $this->table($definition);
 
         if (!Schema::hasTable($table)) {
@@ -57,14 +85,12 @@ class ModuleController
         if ($columns === []) {
             return $this->unavailable($definition, $table);
         }
+        $fields = !empty($definition['fields']) ? $this->safeColumns($table, $definition['fields']) : [];
+        $canManage = $this->canManage($module, $request);
         $searchColumns = array_values(array_filter($columns, fn (string $column): bool => !in_array($column, ['id', 'tenant_id'], true)));
         if ($request->filled('q') && $searchColumns) {
             $term = trim((string) $request->string('q'));
-            $query->where(function ($nested) use ($searchColumns, $term): void {
-                foreach ($searchColumns as $column) {
-                    $nested->orWhere($column, 'ilike', "%{$term}%");
-                }
-            });
+            $this->applySearch($query, $table, $searchColumns, $term);
         }
         if ($request->filled('status') && in_array('status', $columns, true)) {
             $query->where('status', $request->string('status'));
@@ -80,8 +106,10 @@ class ModuleController
                 'module' => $module,
                 'title' => $definition['title'],
                 'columns' => $columns,
-                'fields' => !empty($definition['fields']) ? $this->safeColumns($table, $definition['fields']) : [],
-                'read_only' => empty($definition['fields']),
+                'fields' => $fields,
+                'field_meta' => $this->fieldMetadata($table, $fields),
+                'read_only' => empty($fields) || !$canManage,
+                'can_manage' => $canManage,
                 'rows' => $rows,
             ],
         ]);
@@ -90,6 +118,7 @@ class ModuleController
     public function export(Request $request, string $module): StreamedResponse|JsonResponse
     {
         $definition = $this->definition($module);
+        if (($definition['availability'] ?? 'available') === 'unavailable') return $this->unavailable($definition, (string) ($definition['table'] ?? ''), (string) ($definition['unavailable_reason'] ?? 'This module is not configured.'));
         $table = $this->table($definition);
         if (!Schema::hasTable($table)) return $this->unavailable($definition, $table);
         $columns = $this->safeColumns($table, $definition['columns'] ?? []);
@@ -100,7 +129,7 @@ class ModuleController
         if ($request->filled('q')) {
             $searchColumns = array_values(array_filter($columns, fn (string $column): bool => !in_array($column, ['id', 'tenant_id'], true)));
             $term = trim((string) $request->string('q'));
-            if ($searchColumns) $query->where(function ($nested) use ($searchColumns, $term): void { foreach ($searchColumns as $column) $nested->orWhere($column, 'ilike', "%{$term}%"); });
+            if ($searchColumns) $this->applySearch($query, $table, $searchColumns, $term);
         }
         if ($request->filled('status') && in_array('status', $columns, true)) $query->where('status', $request->string('status'));
         $order = in_array('created_at', $columns, true) ? 'created_at' : ($columns[0] ?? 'id');
@@ -116,14 +145,21 @@ class ModuleController
     public function store(Request $request, string $module): JsonResponse
     {
         $definition = $this->definition($module);
+        if (($definition['availability'] ?? 'available') === 'unavailable') return $this->unavailable($definition, (string) ($definition['table'] ?? ''), (string) ($definition['unavailable_reason'] ?? 'This module is not configured.'));
         $table = $this->table($definition);
-        $fields = !empty($definition['fields']) ? $this->safeColumns($table, $definition['fields']) : [];
 
         if (!Schema::hasTable($table)) {
             return $this->unavailable($definition, $table);
         }
+        if (($definition['global'] ?? false) !== true && !Schema::hasColumn($table, 'tenant_id')) {
+            return $this->unavailable($definition, $table, 'This module has no tenant-scoped persistence contract.');
+        }
+        $fields = !empty($definition['fields']) ? $this->safeColumns($table, $definition['fields']) : [];
         if (!$fields) {
             return response()->json(['success' => false, 'message' => 'This module is read-only.', 'code' => 'MODULE_READ_ONLY'], 409);
+        }
+        if ($missing = $this->missingRequiredColumns($table, $fields)) {
+            return $this->incompleteContract($definition, $table, $missing);
         }
 
         $values = $request->only($fields);
@@ -150,6 +186,7 @@ class ModuleController
     public function show(Request $request, string $module, string $record): JsonResponse
     {
         $definition = $this->definition($module);
+        if (($definition['availability'] ?? 'available') === 'unavailable') return $this->unavailable($definition, (string) ($definition['table'] ?? ''), (string) ($definition['unavailable_reason'] ?? 'This module is not configured.'));
         $table = $this->table($definition);
         if (!Schema::hasTable($table)) {
             return $this->unavailable($definition, $table);
@@ -168,11 +205,12 @@ class ModuleController
     public function update(Request $request, string $module, string $record): JsonResponse
     {
         $definition = $this->definition($module);
+        if (($definition['availability'] ?? 'available') === 'unavailable') return $this->unavailable($definition, (string) ($definition['table'] ?? ''), (string) ($definition['unavailable_reason'] ?? 'This module is not configured.'));
         $table = $this->table($definition);
-        $fields = !empty($definition['fields']) ? $this->safeColumns($table, $definition['fields']) : [];
         if (!Schema::hasTable($table)) {
             return $this->unavailable($definition, $table);
         }
+        $fields = !empty($definition['fields']) ? $this->safeColumns($table, $definition['fields']) : [];
         if (!$fields) {
             return response()->json(['success' => false, 'message' => 'This module is read-only.', 'code' => 'MODULE_READ_ONLY'], 409);
         }
@@ -193,6 +231,7 @@ class ModuleController
     public function destroy(Request $request, string $module, string $record): JsonResponse
     {
         $definition = $this->definition($module);
+        if (($definition['availability'] ?? 'available') === 'unavailable') return $this->unavailable($definition, (string) ($definition['table'] ?? ''), (string) ($definition['unavailable_reason'] ?? 'This module is not configured.'));
         $table = $this->table($definition);
         if (!Schema::hasTable($table)) {
             return $this->unavailable($definition, $table);
@@ -233,20 +272,97 @@ class ModuleController
     private function fieldRules(string $table, array $fields, bool $creating): array
     {
         $rules = [];
+        $columns = $this->columnDefinitions($table);
         foreach ($fields as $field) {
-            $type = Schema::getColumnType($table, $field);
-            $rules[$field] = array_merge($creating ? ['nullable'] : ['sometimes', 'nullable'], match ($type) {
-                'boolean' => ['boolean'],
-                'integer', 'bigint', 'smallint' => ['integer'],
+            $column = $columns[$field] ?? [];
+            $type = (string) ($column['type_name'] ?? Schema::getColumnType($table, $field));
+            $nullable = (bool) ($column['nullable'] ?? true);
+            $required = $creating && !$nullable && ($column['default'] ?? null) === null && !($column['auto_increment'] ?? false) && empty($column['generation']);
+            $presence = $required ? ['required'] : ($creating ? ($nullable ? ['nullable'] : []) : array_merge(['sometimes'], $nullable ? ['nullable'] : []));
+            $rules[$field] = array_merge($presence, match ($type) {
+                'boolean', 'bool' => ['boolean'],
+                'integer', 'bigint', 'smallint', 'int2', 'int4', 'int8' => ['integer'],
                 'decimal', 'double', 'float', 'numeric' => ['numeric'],
                 'date' => ['date'],
                 'datetime', 'datetimetz', 'timestamp', 'timestamptz' => ['date'],
-                'json', 'jsonb' => ['nullable'],
+                'json', 'jsonb' => [],
                 'uuid' => ['uuid'],
-                default => ['string', 'max:10000'],
+                default => ['string', 'max:' . $this->stringLimit($column)],
             });
         }
         return $rules;
+    }
+
+    /** @return array<string, array<string, mixed>> */
+    private function columnDefinitions(string $table): array
+    {
+        return collect(Schema::getColumns($table))->keyBy('name')->all();
+    }
+
+    private function stringLimit(array $column): int
+    {
+        $length = (int) ($column['length'] ?? 0);
+        if ($length === 0 && preg_match('/\((\d+)\)/', (string) ($column['type'] ?? ''), $matches)) {
+            $length = (int) $matches[1];
+        }
+        return $length > 0 ? min($length, 100000) : 100000;
+    }
+
+    /** @return array<int, array<string, mixed>> */
+    private function fieldMetadata(string $table, array $fields): array
+    {
+        $columns = $this->columnDefinitions($table);
+
+        return collect($fields)->map(function (string $field) use ($columns): array {
+            $column = $columns[$field] ?? [];
+            $typeName = strtolower((string) ($column['type_name'] ?? 'string'));
+            $type = match (true) {
+                in_array($typeName, ['bool', 'boolean'], true) => 'boolean',
+                in_array($typeName, ['int2', 'int4', 'int8', 'integer', 'bigint', 'smallint'], true) => 'integer',
+                in_array($typeName, ['decimal', 'double', 'float', 'numeric', 'real'], true) => 'number',
+                in_array($typeName, ['date'], true) => 'date',
+                in_array($typeName, ['datetime', 'datetimetz', 'timestamp', 'timestamptz'], true) => 'datetime',
+                in_array($typeName, ['json', 'jsonb'], true) => 'json',
+                in_array($typeName, ['uuid'], true) => 'uuid',
+                default => 'string',
+            };
+
+            return [
+                'name' => $field,
+                'type' => $type,
+                'required' => !($column['nullable'] ?? true) && ($column['default'] ?? null) === null && !($column['auto_increment'] ?? false) && empty($column['generation']),
+                'nullable' => (bool) ($column['nullable'] ?? true),
+                'max_length' => $type === 'string' ? $this->stringLimit($column) : null,
+            ];
+        })->values()->all();
+    }
+
+    /** @return array<int, string> */
+    private function missingRequiredColumns(string $table, array $fields): array
+    {
+        $managed = ['id', 'tenant_id', 'created_by', 'updated_by', 'created_at', 'updated_at'];
+        return collect($this->columnDefinitions($table))
+            ->filter(function (array $column, string $name) use ($fields, $managed): bool {
+                return !in_array($name, $fields, true)
+                    && !in_array($name, $managed, true)
+                    && !($column['nullable'] ?? true)
+                    && ($column['default'] ?? null) === null
+                    && !($column['auto_increment'] ?? false)
+                    && empty($column['generation']);
+            })
+            ->keys()
+            ->values()
+            ->all();
+    }
+
+    private function incompleteContract(array $definition, string $table, array $missing): JsonResponse
+    {
+        return response()->json([
+            'success' => false,
+            'message' => "{$definition['title']} cannot be written because its module contract omits required fields.",
+            'code' => 'MODULE_CONTRACT_INCOMPLETE',
+            'data' => ['table' => $table, 'missing_fields' => $missing],
+        ], 501);
     }
 
     private function normalizeValues(array $values, string $table, array $fields): array
@@ -273,6 +389,9 @@ class ModuleController
         $tenantId = $request->attributes->get('tenant_id');
         if (Schema::hasColumn($table, 'tenant_id')) {
             $query->where("{$table}.tenant_id", $tenantId);
+            if (($branchId = $request->attributes->get('branch_id')) && Schema::hasColumn($table, 'branch_id')) {
+                $query->where("{$table}.branch_id", $branchId);
+            }
             return;
         }
 
@@ -284,6 +403,9 @@ class ModuleController
         $table = $this->table($definition);
         if (($definition['global'] ?? false) !== true && Schema::hasColumn($table, 'tenant_id')) {
             $values['tenant_id'] = $request->attributes->get('tenant_id');
+            if (($branchId = $request->attributes->get('branch_id')) && Schema::hasColumn($table, 'branch_id')) {
+                $values['branch_id'] = $branchId;
+            }
         }
         if (Schema::hasColumn($table, 'created_by') && !array_key_exists('created_by', $values)) {
             $values['created_by'] = $request->user()->getAuthIdentifier();
@@ -299,6 +421,22 @@ class ModuleController
         }
     }
 
+    /**
+     * Search all configured columns safely on PostgreSQL, including numeric,
+     * date, UUID, and JSON columns. PostgreSQL does not allow ILIKE against
+     * those native types without an explicit text cast.
+     */
+    private function applySearch($query, string $table, array $columns, string $term): void
+    {
+        $like = "%{$term}%";
+        $query->where(function ($nested) use ($table, $columns, $like): void {
+            foreach ($columns as $column) {
+                $wrapped = $nested->getGrammar()->wrap("{$table}.{$column}");
+                $nested->orWhereRaw("CAST({$wrapped} AS TEXT) ILIKE ?", [$like]);
+            }
+        });
+    }
+
     private function timestamps(array &$values, string $table, bool $creating): void
     {
         $now = now();
@@ -310,17 +448,27 @@ class ModuleController
         }
     }
 
-    private function unavailable(array $definition, string $table): JsonResponse
+    private function unavailable(array $definition, string $table, ?string $reason = null): JsonResponse
     {
         return response()->json([
             'success' => false,
-            'message' => "{$definition['title']} is not available in this database contract.",
-            'code' => 'MODULE_NOT_AVAILABLE',
-            'data' => ['table' => $table],
+            'message' => $reason ?: "{$definition['title']} is not available in this database contract.",
+            'code' => $reason ? 'MODULE_PROVIDER_UNAVAILABLE' : 'MODULE_NOT_AVAILABLE',
+            'data' => ['table' => $table, 'reason' => $reason],
         ], 501);
     }
 
     private function canView(string $module, Request $request): bool
+    {
+        return $this->hasPermission($module, 'view', $request) || $this->hasModuleAccess($module, $request);
+    }
+
+    private function canManage(string $module, Request $request): bool
+    {
+        return $this->hasPermission($module, 'manage', $request);
+    }
+
+    private function hasPermission(string $module, string $action, Request $request): bool
     {
         $tenantId = (string) $request->attributes->get('tenant_id');
         $userId = (string) $request->user()->getAuthIdentifier();
@@ -340,10 +488,37 @@ class ModuleController
             ->where('user_role_assignments.status', 'active')
             ->where('roles.status', 'active')
             ->where('permissions.implemented', true)
-            ->where(function ($query) use ($module): void {
-                $query->where(function ($nested) use ($module): void {
-                    $nested->where('permissions.resource', $module)->where('permissions.action', 'view');
-                })->orWhere('permissions.name', $module . '.view');
+            ->where(function ($query) use ($module, $action): void {
+                $query->where(function ($nested) use ($module, $action): void {
+                    $nested->where('permissions.resource', $module)->where('permissions.action', $action);
+                })->orWhere('permissions.name', $module . '.' . $action);
             })->exists();
+    }
+
+    private function hasModuleAccess(string $module, Request $request): bool
+    {
+        $tenantId = (string) $request->attributes->get('tenant_id');
+        $userId = (string) $request->user()->getAuthIdentifier();
+        $roles = DB::table('user_role_assignments')
+            ->join('roles', 'roles.id', '=', 'user_role_assignments.role_id')
+            ->where('user_role_assignments.user_id', $userId)
+            ->where('user_role_assignments.tenant_id', $tenantId)
+            ->where('user_role_assignments.status', 'active')
+            ->where('roles.status', 'active');
+        if ((clone $roles)->whereIn('roles.slug', ['super-administrator', 'super_admin', 'owner'])->exists()) return true;
+
+        return DB::table('role_permissions')
+            ->join('permissions', 'permissions.id', '=', 'role_permissions.permission_id')
+            ->join('user_role_assignments', 'user_role_assignments.role_id', '=', 'role_permissions.role_id')
+            ->join('roles', 'roles.id', '=', 'user_role_assignments.role_id')
+            ->where('user_role_assignments.user_id', $userId)
+            ->where('user_role_assignments.tenant_id', $tenantId)
+            ->where('user_role_assignments.status', 'active')
+            ->where('roles.status', 'active')
+            ->where('permissions.implemented', true)
+            ->where('permissions.module', $module)
+            ->where('permissions.resource', 'module')
+            ->where('permissions.action', 'access')
+            ->exists();
     }
 }

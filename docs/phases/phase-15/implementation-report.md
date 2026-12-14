@@ -11,9 +11,9 @@ Phase 15 adds the additive homework, assignment, project, submission, evaluation
 - Assignment architecture, security, module, roadmap, and verification documentation.
 - Fail-closed API boundary for `/api/v1/assignments/`, `/api/v1/homework/`, `/api/v1/projects/`, `/api/v1/submissions/`, and `/api/v1/quizzes/`.
 
-## Blocked/deferred
+## Runtime baseline and deferred work
 
-Laravel services/controllers/policies, PostgreSQL execution, private file scanning/delivery, queue and notification workers, quiz/assignment React and Flutter clients, PDF/CSV/XLSX jobs, academic-integrity provider integration, browser verification, screenshots, and automated tests require unavailable dependencies/services.
+Laravel workflow endpoints now cover assignment publication/submission/evaluation and grade publication, assignment attachments and deadline extensions, submission-file metadata with pending scan state, rubric creation/linking/scoring, feedback, grade-review decisions, and peer-review policy/allocation/submission. Disposable PostgreSQL acceptance passed these flows and the existing quiz chain. Private file scanning/delivery, queue and notification workers, quiz/assignment React and Flutter clients, PDF/CSV/XLSX jobs, academic-integrity provider integration, browser verification, and screenshots remain deferred.
 
 ## Decision
 

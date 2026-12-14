@@ -16,7 +16,7 @@ Phase 02 now has an executable Laravel/Sanctum security baseline: account lifecy
 
 ## Deferred or blocked
 
-Production mail delivery, full registration/invitation workflows, QR-image rendering, Redis-backed distributed throttling, device-management UI, Playwright flows, screenshots, and Flutter security screens remain deferred.
+Production mail delivery, full registration/invitation workflows, QR-image rendering, Redis-backed distributed throttling, Playwright flows, screenshots, and Flutter security screens remain deferred. The authenticated admin UI now includes active-session listing and individual token revocation.
 
 ## Decision
 

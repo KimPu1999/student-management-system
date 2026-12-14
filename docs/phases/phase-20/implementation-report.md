@@ -13,8 +13,8 @@ Phase 20 adds the additive school-transport persistence and security contract ov
 
 ## Remaining/deferred
 
-Full transport services/policies, realtime maps/provider integration, vehicle inspections, geofences, safety escalation, reporting, React/Flutter clients, browser verification, screenshots, and production transport tests remain deferred. The implemented assignment/dispatch/boarding/GPS/drop-off/guardian-handover/ETA/maintenance/fee baseline is covered by `make acceptance` against a disposable PostgreSQL tenant.
+Realtime maps/provider integration, reporting, React/Flutter clients, browser verification, screenshots, and production transport tests remain deferred. The implemented assignment/dispatch/boarding/GPS/drop-off/guardian-handover/ETA/maintenance/fee, vehicle inspection, geofence, and safety-escalation baseline is covered by `make acceptance` against a disposable PostgreSQL tenant.
 
 ## Decision
 
-**NO-GO for full Phase 21 sign-off.** Runtime assignment, dispatch/manifests, boarding, GPS/latest-position, drop-off/guardian handover, ETA, maintenance, and fee billing are verified; realtime, safety, inspection, provider, and reconciliation controls remain incomplete.
+**NO-GO for full Phase 20 sign-off.** Runtime assignment, dispatch/manifests, boarding, GPS/latest-position, drop-off/guardian handover, ETA, maintenance, fee billing, inspection, geofence, and emergency escalation are verified; realtime, provider, reporting, and reconciliation controls remain incomplete.

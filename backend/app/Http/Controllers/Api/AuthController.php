@@ -66,11 +66,12 @@ class AuthController
             return response()->json(['success' => false, 'message' => 'Multi-factor verification is required.', 'code' => 'MFA_REQUIRED', 'data' => ['challenge_id' => $challenge->id, 'flow' => 'mobile', 'expires_at' => $challenge->expires_at]], 202);
         }
         $device = trim((string) $request->input('device_name', 'mobile-device'));
-        $token = $user->createToken($device)->plainTextToken;
+        $expiresAt = now()->addDays(max(1, (int) config('auth.token_ttl_days', 30)));
+        $token = $user->createToken($device, ['*'], $expiresAt)->plainTextToken;
         $user->forceFill(['last_login_at' => now()])->save();
         $this->recordLoginAttempt($request, $user->getAuthIdentifier(), true, 'mobile');
         $webGuard->logout();
-        return response()->json(['success' => true, 'message' => 'Mobile token issued.', 'data' => ['token' => $token, 'token_type' => 'Bearer']]);
+        return response()->json(['success' => true, 'message' => 'Mobile token issued.', 'data' => ['token' => $token, 'token_type' => 'Bearer', 'expires_at' => $expiresAt]]);
     }
 
     public function me(): JsonResponse
@@ -99,7 +100,14 @@ class AuthController
 
     public function logout(): JsonResponse
     {
-        request()->user()?->currentAccessToken()?->delete();
+        // Sanctum uses a TransientToken for stateful browser sessions. It is
+        // not a database-backed token and therefore has no delete() method.
+        // Revoke only persistent bearer tokens; the web guard logout below
+        // invalidates the browser session.
+        $accessToken = request()->user()?->currentAccessToken();
+        if ($accessToken && method_exists($accessToken, 'delete')) {
+            $accessToken->delete();
+        }
         Auth::guard('web')->logout();
         return response()->json(['success' => true, 'message' => 'Signed out successfully.']);
     }
@@ -245,8 +253,9 @@ class AuthController
             $request->session()->regenerate();
             return response()->json(['success' => true, 'message' => 'MFA verified.', 'data' => ['user' => $user]]);
         }
-        $token = $user->createToken('mobile-device')->plainTextToken;
-        return response()->json(['success' => true, 'message' => 'MFA verified.', 'data' => ['token' => $token, 'token_type' => 'Bearer']]);
+        $expiresAt = now()->addDays(max(1, (int) config('auth.token_ttl_days', 30)));
+        $token = $user->createToken('mobile-device', ['*'], $expiresAt)->plainTextToken;
+        return response()->json(['success' => true, 'message' => 'MFA verified.', 'data' => ['token' => $token, 'token_type' => 'Bearer', 'expires_at' => $expiresAt]]);
     }
 
     public function forgotPassword(\Illuminate\Http\Request $request): JsonResponse

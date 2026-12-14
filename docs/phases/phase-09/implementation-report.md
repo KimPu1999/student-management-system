@@ -9,10 +9,13 @@ Phase 09 extends the Phase 06 guardian model with verified relationships, child-
 - `backend/database/phase-09-guardians.sql` with tenant/child relationship integrity, effective dates, revocation/status fields, private documents, pickup token hashes, consent versions, communication, meetings, and audit-oriented history.
 - `backend/database/phase-09-permission-catalog.sql` with guardian, child-access, pickup, consent, safeguarding, communication, and export permissions.
 - Guardian-domain, child-access, safeguarding, pickup-security, and module documentation.
+- Authenticated consent-template versioning with grant/withdraw decisions and audit events.
+- Tenant-scoped student and guardian document registration/review workflows with verification status and audit events.
+- Guardian portal resource authorization derived from approved child relationships, keeping education and finance access scopes separate.
 
 ## Remaining/deferred
 
-The Laravel guardian relationship baseline is implemented: an authenticated workflow links a guardian to a student, persists approval state and relationship history, and creates education/finance access grants. Remaining work includes custody and restriction policies, pickup authorization/verification, parent account activation and linking, private storage/scanning, QR/PDF generation, notifications, communication UI, the Flutter parent portal, React workflows, browser verification, screenshots, and provider-backed tests.
+The Laravel guardian baseline is implemented: authenticated workflows link a guardian to a student, persist approval state and relationship history, create education/finance access grants, version consent templates, record consent decisions, verify document metadata, and enforce tested child-scoped portal reads. Remaining work includes custody and full restriction policies, pickup authorization/verification, private storage/scanning, QR/PDF generation, notifications, communication UI, the Flutter parent portal, React workflows, browser verification, screenshots, and provider-backed tests.
 
 ## Decision
 

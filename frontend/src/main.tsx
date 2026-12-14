@@ -3,6 +3,8 @@ import { createRoot } from 'react-dom/client';
 import './styles.css';
 import './styles/tokens.css';
 import { AccountPage } from './features/auth/AccountPages';
+import { RecoveryPage } from './features/auth/RecoveryPages';
+import { ExecutiveAnalyticsPage } from './features/analytics/ExecutiveAnalyticsPage';
 import { EnterpriseModulePage } from './features/modules/EnterpriseModulePage';
 
 type Locale = 'en' | 'my';
@@ -12,7 +14,7 @@ type Membership = { id: string; name: string; slug: string };
 type Session = { user: User; memberships: Membership[] };
 type TrendPoint = { label: string; value?: number | null; revenue?: number | null; expenses?: number | null };
 type Metrics = Record<string, number | null> & { recent_payments?: Array<Record<string, unknown>>; recent_activities?: Array<Record<string, unknown>>; notifications?: Array<Record<string, unknown>>; calendar?: Array<Record<string, unknown>>; upcoming_examination_sessions?: Array<Record<string, unknown>>; academic_performance?: { average_percentage: number | null; graded_subjects: number }; enrollment_trend?: TrendPoint[]; finance_trend?: TrendPoint[]; notification_count?: number | null };
-type ModuleItem = { key: string; title: string; href: string; available: boolean; read_only: boolean };
+type ModuleItem = { key: string; title: string; href: string; available: boolean; read_only: boolean; unavailable_reason?: string | null };
 type ModuleGroup = { key: string; label: string; items: ModuleItem[] };
 type ModuleResponse = { data: { module: string; title: string; columns: string[]; fields?: string[]; read_only: boolean; rows: { data: Array<Record<string, unknown>>; total: number; current_page: number; last_page: number } } };
 
@@ -28,7 +30,7 @@ const pairs = (values: string[][], readOnly = true): ModuleItem[] => values.map(
 const group = (key: string, label: string, values: string[][], readOnly = true): ModuleGroup => ({ key, label, items: pairs(values, readOnly) });
 const fallbackGroups: ModuleGroup[] = [
   group('overview', 'Overview', [['dashboard', 'Dashboard'], ['analytics', 'Analytics'], ['activities', 'Activities']]),
-  group('organization', 'Organization', [['school-profile', 'School profile'], ['branches', 'Branches'], ['departments', 'Departments'], ['academic-years', 'Academic years']], false),
+  group('organization', 'Organization', [['schools', 'Schools'], ['tenants', 'Tenants'], ['school-profile', 'School profile'], ['branches', 'Branches'], ['departments', 'Departments'], ['academic-years', 'Academic years']], false),
   group('people', 'People', [['students', 'Students'], ['teachers', 'Teachers'], ['guardians', 'Guardians'], ['employees', 'Employees'], ['enrollment', 'Student enrollment']], false),
   group('academic', 'Academic', [['grades', 'Grades'], ['classes', 'Classes'], ['sections', 'Sections'], ['subjects', 'Subjects'], ['curriculum', 'Curriculum'], ['academic-terms', 'Academic terms']], false),
   group('attendance', 'Attendance and Timetable', [['student-attendance', 'Student attendance'], ['teacher-attendance', 'Teacher attendance'], ['attendance-reports', 'Attendance reports'], ['timetable', 'Timetable'], ['classroom-scheduling', 'Classroom scheduling']]),
@@ -52,7 +54,13 @@ const fallbackGroups: ModuleGroup[] = [
 ];
 
 async function api<T>(path: string, options: RequestInit = {}): Promise<T> {
-  const response = await fetch(path, { ...options, credentials: 'include', headers: { Accept: 'application/json', ...(options.headers || {}) } });
+  const headers = new Headers({ Accept: 'application/json', ...(options.headers || {}) });
+  if (options.method && !['GET', 'HEAD', 'OPTIONS'].includes(options.method.toUpperCase())) {
+    await fetch('/sanctum/csrf-cookie', { credentials: 'include' });
+    const token = decodeURIComponent(document.cookie.split('; ').find((cookie) => cookie.startsWith('XSRF-TOKEN='))?.split('=')[1] || '');
+    if (token) headers.set('X-XSRF-TOKEN', token);
+  }
+  const response = await fetch(path, { ...options, credentials: 'include', headers });
   const body = await response.json().catch(() => ({}));
   if (!response.ok) throw new Error(body.message || 'Request failed (' + response.status + ')');
   return body as T;
@@ -60,32 +68,44 @@ async function api<T>(path: string, options: RequestInit = {}): Promise<T> {
 
 function useTheme(): [Theme, (theme: Theme) => void] {
   const [theme, setTheme] = useState<Theme>((localStorage.getItem('theme') as Theme) || 'system');
-  useEffect(() => { localStorage.setItem('theme', theme); document.documentElement.dataset.theme = theme; document.documentElement.classList.toggle('dark', theme === 'dark'); }, [theme]);
+  useEffect(() => {
+    localStorage.setItem('theme', theme);
+    const media = window.matchMedia('(prefers-color-scheme: dark)');
+    const apply = () => {
+      const dark = theme === 'dark' || (theme === 'system' && media.matches);
+      document.documentElement.dataset.theme = theme;
+      document.documentElement.classList.toggle('dark', dark);
+    };
+    apply();
+    if (theme === 'system') media.addEventListener('change', apply);
+    return () => media.removeEventListener('change', apply);
+  }, [theme]);
   return [theme, setTheme];
 }
 
-function Login({ t, onSignedIn }: { t: Copy; onSignedIn: () => void }) {
+function Login({ t, onSignedIn, navigate }: { t: Copy; onSignedIn: () => void; navigate: (path: string) => void }) {
   const [busy, setBusy] = useState(false); const [error, setError] = useState('');
   async function submit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault(); setBusy(true); setError('');
     try {
       await fetch('/sanctum/csrf-cookie', { credentials: 'include' });
       const token = decodeURIComponent(document.cookie.split('; ').find((cookie) => cookie.startsWith('XSRF-TOKEN='))?.split('=')[1] || '');
-      await api('/api/v1/auth/login', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-XSRF-TOKEN': token }, body: JSON.stringify(Object.fromEntries(new FormData(event.currentTarget))) });
+      const result = await api<{ code?: string; data?: { challenge_id?: string } }>('/api/v1/auth/login', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-XSRF-TOKEN': token }, body: JSON.stringify(Object.fromEntries(new FormData(event.currentTarget))) });
+      if (result.code === 'MFA_REQUIRED' && result.data?.challenge_id) { navigate('/mfa?challenge=' + encodeURIComponent(result.data.challenge_id)); return; }
       onSignedIn();
     } catch (reason) { setError(reason instanceof Error ? reason.message : 'Authentication service unavailable.'); } finally { setBusy(false); }
   }
-  return <div className="auth-page"><div className="auth-brand"><div className="brand"><span className="brand-mark">⌂</span><span>EDUCORE</span></div><p>Smart Education Management</p></div><form className="auth-card" onSubmit={submit}><p className="eyebrow">SECURE ADMINISTRATION</p><h1>{t.login}</h1><p className="subtitle">Access the education workspace assigned to your account.</p><label>{t.email}<input name="email" type="email" autoComplete="email" required /></label><label>{t.password}<input name="password" type="password" autoComplete="current-password" required /></label><label className="check"><input name="remember" type="checkbox" value="1" /> Remember this device</label>{error && <div className="error" role="alert">{error}</div>}<button className="primary full" disabled={busy}>{busy ? t.loading : t.login}</button><a className="link center" href="/forgot-password">Forgot password?</a></form></div>;
+  return <div className="auth-page"><div className="auth-brand"><div className="brand"><span className="brand-mark">⌂</span><span>EDUCORE</span></div><p>Smart Education Management</p></div><form className="auth-card" onSubmit={submit}><p className="eyebrow">SECURE ADMINISTRATION</p><h1>{t.login}</h1><p className="subtitle">Access the education workspace assigned to your account.</p><label>{t.email}<input name="email" type="email" autoComplete="email" required /></label><label>{t.password}<input name="password" type="password" autoComplete="current-password" required /></label><label className="check"><input name="remember" type="checkbox" value="1" /> Remember this device</label>{error && <div className="error" role="alert">{error}</div>}<button className="primary full" disabled={busy}>{busy ? t.loading : t.login}</button><button type="button" className="link center" onClick={() => navigate('/forgot-password')}>Forgot password?</button></form></div>;
 }
 
 function Sidebar({ groups, collapsed, setCollapsed, hash }: { groups: ModuleGroup[]; collapsed: boolean; setCollapsed: (value: boolean) => void; hash: string }) {
   const [open, setOpen] = useState<Record<string, boolean>>(() => JSON.parse(localStorage.getItem('nav-groups') || '{}'));
   const toggle = (key: string) => { const next = { ...open, [key]: open[key] === false }; setOpen(next); localStorage.setItem('nav-groups', JSON.stringify(next)); };
-  return <aside className={collapsed ? 'sidebar collapsed' : 'sidebar'}><div className="brand"><span className="brand-mark">⌂</span>{!collapsed && <span>EDUCORE</span>}</div><nav className="nav-groups">{groups.map((item) => <div className="nav-group" key={item.key}><button className="nav-group-title" onClick={() => toggle(item.key)}><span>{item.label}</span><span>{open[item.key] === false ? '+' : '−'}</span></button>{open[item.key] !== false && item.items.map((nav) => nav.available ? <a className={hash === nav.href || (!hash && nav.key === 'dashboard') ? 'nav-item active' : 'nav-item'} href={nav.href} key={nav.key} title={nav.title}><span className="nav-icon">·</span>{!collapsed && <span>{nav.title}</span>}</a> : <span className="nav-item unavailable" key={nav.key} title="Unavailable in this database contract"><span className="nav-icon">·</span>{!collapsed && <span>{nav.title} <small>(unavailable)</small></span>}</span>)}</div>)}</nav><button className="collapse-button" onClick={() => setCollapsed(!collapsed)}>{collapsed ? '→' : '←'} {!collapsed && 'Collapse'}</button></aside>;
+  return <aside className={collapsed ? 'sidebar collapsed' : 'sidebar'}><div className="brand"><span className="brand-mark">⌂</span>{!collapsed && <span>EDUCORE</span>}</div><nav className="nav-groups">{groups.map((item) => <div className="nav-group" key={item.key}><button className="nav-group-title" onClick={() => toggle(item.key)}><span>{item.label}</span><span>{open[item.key] === false ? '+' : '−'}</span></button>{open[item.key] !== false && item.items.map((nav) => nav.available ? <a className={hash === nav.href || (!hash && nav.key === 'dashboard') ? 'nav-item active' : 'nav-item'} href={nav.href} key={nav.key} title={nav.title}><span className="nav-icon">·</span>{!collapsed && <span>{nav.title}</span>}</a> : <span className="nav-item unavailable" key={nav.key} title={nav.unavailable_reason || 'Unavailable in this database contract'}><span className="nav-icon">·</span>{!collapsed && <span>{nav.title} <small>({nav.unavailable_reason || 'unavailable'})</small></span>}</span>)}</div>)}</nav><button className="collapse-button" onClick={() => setCollapsed(!collapsed)}>{collapsed ? '→' : '←'} {!collapsed && 'Collapse'}</button></aside>;
 }
 
 function Header({ t, session, memberships, tenantId, setTenantId, locale, setLocale, theme, setTheme, onLogout, onMenu }: { t: Copy; session: Session; memberships: Membership[]; tenantId: string; setTenantId: (value: string) => void; locale: Locale; setLocale: (value: Locale) => void; theme: Theme; setTheme: (value: Theme) => void; onLogout: () => void; onMenu: () => void }) {
-  return <header className="topbar"><button className="mobile-menu" onClick={onMenu} aria-label="Open navigation">☰</button><div className="topbar-title">EDUCORE <span>/ Admin workspace</span></div><div className="topbar-actions"><select aria-label={t.chooseSchool} value={tenantId} onChange={(event) => setTenantId(event.target.value)}><option value="">{t.chooseSchool}</option>{memberships.map((membership) => <option key={membership.id} value={membership.id}>{membership.name}</option>)}</select><select aria-label={t.language} value={locale} onChange={(event) => setLocale(event.target.value as Locale)}><option value="en">EN</option><option value="my">မြန်မာ</option></select><select aria-label={t.appearance} value={theme} onChange={(event) => setTheme(event.target.value as Theme)}><option value="system">{t.system}</option><option value="light">{t.light}</option><option value="dark">{t.dark}</option></select><a className="link" href="#profile">Profile</a><a className="link" href="#security">Security</a><span className="avatar">{session.user.name.slice(0, 1).toUpperCase()}</span><button className="link" onClick={onLogout}>{t.logout}</button></div></header>;
+  return <header className="topbar"><button className="mobile-menu" onClick={onMenu} aria-label="Open navigation">☰</button><div className="topbar-title">EDUCORE <span>/ Admin workspace</span></div><div className="topbar-actions"><select aria-label={t.chooseSchool} value={tenantId} onChange={(event) => setTenantId(event.target.value)}><option value="">{t.chooseSchool}</option>{memberships.map((membership) => <option key={membership.id} value={membership.id}>{membership.name}</option>)}</select><select aria-label={t.language} value={locale} onChange={(event) => setLocale(event.target.value as Locale)}><option value="en">EN</option><option value="my">မြန်မာ</option></select><select aria-label={t.appearance} value={theme} onChange={(event) => setTheme(event.target.value as Theme)}><option value="system">{t.system}</option><option value="light">{t.light}</option><option value="dark">{t.dark}</option></select><details className="profile-menu"><summary><span className="avatar">{session.user.name.slice(0, 1).toUpperCase()}</span><span className="profile-name">{session.user.name}</span></summary><div className="profile-menu-panel"><a href="/profile">Profile</a><a href="/security">Security</a><button className="link" onClick={onLogout}>{t.logout}</button></div></details></div></header>;
 }
 
 function MetricCard({ label, value, icon }: { label: string; value: number | null | undefined; icon: string }) {
@@ -121,11 +141,15 @@ function ModulePage({ module, tenantId, t }: { module: string; tenantId: string;
 function formatCell(value: unknown): string { if (value === null || value === undefined) return '—'; if (typeof value === 'object') return JSON.stringify(value); return String(value); }
 
 function App() {
-  const [locale, setLocale] = useState<Locale>((localStorage.getItem('locale') as Locale) || 'en'); const [theme, setTheme] = useTheme(); const [hash, setHash] = useState(location.hash); const [session, setSession] = useState<Session | null>(null); const [groups, setGroups] = useState(fallbackGroups); const [tenantId, setTenantIdState] = useState(localStorage.getItem('tenant_id') || ''); const [authLoading, setAuthLoading] = useState(true); const [collapsed, setCollapsed] = useState(false); const [mobileOpen, setMobileOpen] = useState(false); const [retry, setRetry] = useState(0); const [catalogError, setCatalogError] = useState(''); const t: Copy = copy[locale];
+  const initialPath = location.pathname.replace(/\/+$/, '') || '/';
+  const initialPublicPath = ['/login', '/forgot-password', '/reset-password', '/verify-email', '/mfa'].includes(initialPath);
+  const [path, setPath] = useState(initialPath); const [locale, setLocale] = useState<Locale>((localStorage.getItem('locale') as Locale) || 'en'); const [theme, setTheme] = useTheme(); const [hash, setHash] = useState(location.hash); const [session, setSession] = useState<Session | null>(null); const [groups, setGroups] = useState(fallbackGroups); const [tenantId, setTenantIdState] = useState(localStorage.getItem('tenant_id') || ''); const [authLoading, setAuthLoading] = useState(!initialPublicPath); const [collapsed, setCollapsed] = useState(false); const [mobileOpen, setMobileOpen] = useState(false); const [retry, setRetry] = useState(0); const [catalogError, setCatalogError] = useState(''); const t: Copy = copy[locale];
+  const publicPath = ['/login', '/forgot-password', '/reset-password', '/verify-email', '/mfa'].includes(path);
+  const navigate = (nextPath: string) => { const [pathnameOnly, query = ''] = nextPath.split('?'); window.history.pushState({}, '', pathnameOnly + (query ? '?' + query : '')); setPath(pathnameOnly); setHash(''); };
   const setTenantId = (value: string) => { localStorage.setItem('tenant_id', value); setTenantIdState(value); };
   useEffect(() => { localStorage.setItem('locale', locale); document.documentElement.lang = locale; }, [locale]);
-  useEffect(() => { const onHashChange = () => { setHash(location.hash); setMobileOpen(false); }; addEventListener('hashchange', onHashChange); return () => removeEventListener('hashchange', onHashChange); }, []);
-  useEffect(() => { api<{ data: Session }>('/api/v1/auth/me').then((result) => { setSession(result.data); if (!tenantId && result.data.memberships[0]) setTenantId(result.data.memberships[0].id); }).catch(() => setSession(null)).finally(() => setAuthLoading(false)); }, [retry]);
+  useEffect(() => { const onHashChange = () => { setHash(location.hash); setMobileOpen(false); }; const onPopState = () => { setPath(location.pathname.replace(/\/+$/, '') || '/'); setHash(location.hash); }; addEventListener('hashchange', onHashChange); addEventListener('popstate', onPopState); return () => { removeEventListener('hashchange', onHashChange); removeEventListener('popstate', onPopState); }; }, []);
+  useEffect(() => { if (publicPath) { setAuthLoading(false); return; } setAuthLoading(true); api<{ data: Session }>('/api/v1/auth/me').then((result) => { setSession(result.data); if (!tenantId && result.data.memberships[0]) setTenantIdState(result.data.memberships[0].id); }).catch(() => setSession(null)).finally(() => setAuthLoading(false)); }, [retry, path, publicPath]);
   useEffect(() => {
     if (!tenantId) { setGroups(fallbackGroups); setCatalogError(''); return; }
     setGroups(fallbackGroups); setCatalogError('');
@@ -133,12 +157,14 @@ function App() {
       .then((result) => setGroups(result.data.groups))
       .catch((reason) => setCatalogError(reason instanceof Error ? reason.message : 'The live module catalog is unavailable.'));
   }, [tenantId, retry]);
-  const logout = async () => { await api('/api/v1/auth/logout', { method: 'POST' }).catch(() => undefined); setSession(null); location.hash = '#login'; };
+  const logout = async () => { await api('/api/v1/auth/logout', { method: 'POST' }).catch(() => undefined); setSession(null); navigate('/login'); };
   const module = useMemo(() => hash.startsWith('#module/') ? hash.slice('#module/'.length) : '', [hash]);
-  const account = hash === '#profile' || hash === '#security' ? hash.slice(1) as 'profile' | 'security' : null;
+  const account = path === '/profile' || path === '/security' ? path.slice(1) as 'profile' | 'security' : (hash === '#profile' || hash === '#security' ? hash.slice(1) as 'profile' | 'security' : null);
+  const recoveryKind = path.slice(1) as 'forgot-password' | 'reset-password' | 'verify-email' | 'mfa';
   if (authLoading) return <div className="loading-page">{t.loading}</div>;
-  if (!session) return <Login t={t} onSignedIn={() => { setAuthLoading(true); setRetry((value) => value + 1); location.hash = ''; }} />;
-  return <div className={mobileOpen ? 'app-shell mobile-open' : 'app-shell'}><Sidebar groups={groups} collapsed={collapsed} setCollapsed={setCollapsed} hash={hash} /><main className="workspace"><Header t={t} session={session} memberships={session.memberships} tenantId={tenantId} setTenantId={setTenantId} locale={locale} setLocale={setLocale} theme={theme} setTheme={setTheme} onLogout={logout} onMenu={() => setMobileOpen(!mobileOpen)} />{catalogError && <div className="error catalog-warning" role="status">Live module catalog unavailable; module entries are disabled until the tenant catalog is reachable. <button className="link" onClick={() => setRetry((value) => value + 1)}>{t.retry}</button></div>}{account ? <AccountPage kind={account} /> : module ? <EnterpriseModulePage module={module} tenantId={tenantId} t={t} /> : <Dashboard t={t} tenantId={tenantId} retry={retry} onRetry={() => setRetry((value) => value + 1)} session={session} />}</main></div>;
+  if (publicPath && path !== '/login') return <RecoveryPage kind={recoveryKind} navigate={navigate} />;
+  if (!session) return <Login t={t} navigate={navigate} onSignedIn={() => { navigate('/dashboard'); setAuthLoading(true); setRetry((value) => value + 1); }} />;
+  return <div className={mobileOpen ? 'app-shell mobile-open' : 'app-shell'}><Sidebar groups={groups} collapsed={collapsed} setCollapsed={setCollapsed} hash={hash} /><main className="workspace"><Header t={t} session={session} memberships={session.memberships} tenantId={tenantId} setTenantId={setTenantId} locale={locale} setLocale={setLocale} theme={theme} setTheme={setTheme} onLogout={logout} onMenu={() => setMobileOpen(!mobileOpen)} />{catalogError && <div className="error catalog-warning" role="status">Live module catalog unavailable; module entries are disabled until the tenant catalog is reachable. <button className="link" onClick={() => setRetry((value) => value + 1)}>{t.retry}</button></div>}{account ? <AccountPage kind={account} /> : module === 'analytics' ? <ExecutiveAnalyticsPage tenantId={tenantId} /> : module ? <EnterpriseModulePage module={module} tenantId={tenantId} t={t} /> : <Dashboard t={t} tenantId={tenantId} retry={retry} onRetry={() => setRetry((value) => value + 1)} session={session} />}</main></div>;
 }
 
 createRoot(document.getElementById('app')!).render(<App />);

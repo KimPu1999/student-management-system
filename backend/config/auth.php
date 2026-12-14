@@ -6,4 +6,7 @@ return [
     'providers' => ['users' => ['driver' => 'eloquent', 'model' => App\Models\User::class]],
     'passwords' => ['users' => ['provider' => 'users', 'table' => 'password_reset_tokens', 'expire' => 60, 'throttle' => 60]],
     'password_timeout' => 10800,
+    // Personal access tokens are intentionally finite-lived. Individual
+    // revocation remains available through the sessions endpoint.
+    'token_ttl_days' => (int) env('EDUCORE_TOKEN_TTL_DAYS', 30),
 ];

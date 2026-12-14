@@ -6,7 +6,13 @@ type SessionRow = { id: number | string; name: string; last_used_at?: string | n
 type LoginAttempt = { id: string; channel: string; succeeded: boolean; user_agent?: string | null; created_at?: string | null };
 
 async function accountApi<T>(path: string, options: RequestInit = {}): Promise<T> {
-  const response = await fetch(path, { ...options, credentials: 'include', headers: { Accept: 'application/json', ...(options.headers || {}) } });
+  const headers = new Headers({ Accept: 'application/json', ...(options.headers || {}) });
+  if (options.method && !['GET', 'HEAD', 'OPTIONS'].includes(options.method.toUpperCase())) {
+    await fetch('/sanctum/csrf-cookie', { credentials: 'include' });
+    const token = decodeURIComponent(document.cookie.split('; ').find((cookie) => cookie.startsWith('XSRF-TOKEN='))?.split('=')[1] || '');
+    if (token) headers.set('X-XSRF-TOKEN', token);
+  }
+  const response = await fetch(path, { ...options, credentials: 'include', headers });
   const body = await response.json().catch(() => ({}));
   if (!response.ok) throw new Error(body.message || `Request failed (${response.status})`);
   return body as T;
@@ -60,6 +66,14 @@ export function AccountPage({ kind }: { kind: 'profile' | 'security' }) {
     } catch (reason) { setError(reason instanceof Error ? reason.message : 'Unable to update password.'); } finally { setBusy(false); }
   }
 
+  async function resendVerification() {
+    setBusy(true); setMessage(''); setError('');
+    try {
+      const result = await accountApi<{ message: string }>('/api/v1/auth/email/verification-notification', { method: 'POST' });
+      setMessage(result.message);
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Unable to send verification instructions.'); } finally { setBusy(false); }
+  }
+
   async function startMfa() {
     setBusy(true); setMessage(''); setError('');
     try { const result = await accountApi<{ data: { secret: string; otpauth_url: string; recovery_codes: string[] } }>('/api/v1/auth/mfa/setup', { method: 'POST' }); setMfaSetup(result.data); setMessage('Save the recovery codes before confirming MFA.'); }
@@ -89,7 +103,7 @@ export function AccountPage({ kind }: { kind: 'profile' | 'security' }) {
     <div className="page-head"><div><p className="eyebrow">ACCOUNT</p><h1>{kind === 'profile' ? 'Profile' : 'Security'}</h1><p className="subtitle">Manage the authenticated administrator account and active sessions.</p></div><span className="badge success">{user.email}</span></div>
     <ErrorMessage message={error} />{message && <div className="success-message" role="status">{message}</div>}
     {kind === 'profile' ? <div className="dashboard-columns">
-      <form className="panel account-form" onSubmit={updateProfile}><div className="panel-head"><h2>Profile details</h2><span className="muted">{user.email_verified_at ? 'Verified email' : 'Verification required'}</span></div><label>Name<input name="name" defaultValue={user.name} required maxLength={160} /></label><label>Email address<input name="email" type="email" defaultValue={user.email} required /></label><button className="primary" disabled={busy}>Save profile</button></form>
+      <form className="panel account-form" onSubmit={updateProfile}><div className="panel-head"><h2>Profile details</h2><span className="muted">{user.email_verified_at ? 'Verified email' : 'Verification required'}</span></div><label>Name<input name="name" defaultValue={user.name} required maxLength={160} /></label><label>Email address<input name="email" type="email" defaultValue={user.email} required /></label>{!user.email_verified_at && <div className="verification-callout"><strong>Verify your email address</strong><span>Verification is required before the next sign-in.</span><button type="button" className="secondary" onClick={() => void resendVerification()} disabled={busy}>Send verification email</button></div>}<button className="primary" disabled={busy}>Save profile</button></form>
       <form className="panel account-form" onSubmit={updatePassword}><div className="panel-head"><h2>Password</h2><span className="muted">Minimum 12 characters</span></div><label>Current password<input name="current_password" type="password" required /></label><label>New password<input name="password" type="password" minLength={12} required /></label><label>Confirm new password<input name="password_confirmation" type="password" minLength={12} required /></label><button className="primary" disabled={busy}>Update password</button></form>
     </div> : <>
       {security && <div className="metric-grid"><article className="metric-card"><div><span className="muted">Email verification</span><strong>{security.email_verified ? 'Verified' : 'Required'}</strong></div></article><article className="metric-card"><div><span className="muted">MFA</span><strong>{security.mfa_enabled ? 'Enabled' : 'Disabled'}</strong></div></article><article className="metric-card"><div><span className="muted">Active sessions</span><strong>{security.active_tokens}</strong></div></article><article className="metric-card"><div><span className="muted">Recovery codes</span><strong>{security.recovery_codes_remaining}</strong></div></article></div>}

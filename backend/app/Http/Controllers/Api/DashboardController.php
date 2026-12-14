@@ -12,17 +12,23 @@ class DashboardController
     public function overview(Request $request): JsonResponse
     {
         $tenantId = $request->attributes->get('tenant_id');
-        $count = static function (string $table) use ($tenantId): ?int {
+        $branchId = $request->attributes->get('branch_id');
+        $scope = static function ($query, string $table) use ($tenantId, $branchId) {
+            $query->where("{$table}.tenant_id", $tenantId);
+            if ($branchId && Schema::hasColumn($table, 'branch_id')) $query->where("{$table}.branch_id", $branchId);
+            return $query;
+        };
+        $count = static function (string $table) use ($scope): ?int {
             if (!Schema::hasTable($table)) return null;
-            return DB::table($table)->where('tenant_id', $tenantId)->count();
+            return $scope(DB::table($table), $table)->count();
         };
-        $countWhere = static function (string $table, string $column, array $values) use ($tenantId): ?int {
+        $countWhere = static function (string $table, string $column, array $values) use ($scope): ?int {
             if (!Schema::hasTable($table) || !Schema::hasColumn($table, $column)) return null;
-            return DB::table($table)->where('tenant_id', $tenantId)->whereIn($column, $values)->count();
+            return $scope(DB::table($table), $table)->whereIn($column, $values)->count();
         };
-        $sum = static function (string $table, string $column, ?string $status = null) use ($tenantId): ?float {
+        $sum = static function (string $table, string $column, ?string $status = null) use ($scope): ?float {
             if (!Schema::hasTable($table) || !Schema::hasColumn($table, $column)) return null;
-            $query = DB::table($table)->where('tenant_id', $tenantId);
+            $query = $scope(DB::table($table), $table);
             if ($status !== null && Schema::hasColumn($table, 'status')) $query->where('status', $status);
             return (float) $query->sum($column);
         };
@@ -38,24 +44,24 @@ class DashboardController
         $enrollmentTrend = [];
         if (Schema::hasTable('students') && Schema::hasColumn('students', 'admission_date')) {
             foreach ($monthBuckets() as $bucket) {
-                $enrollmentTrend[] = ['label' => $bucket['label'], 'value' => DB::table('students')->where('tenant_id', $tenantId)->whereBetween('admission_date', [$bucket['from']->toDateString(), $bucket['to']->toDateString()])->count()];
+                $enrollmentTrend[] = ['label' => $bucket['label'], 'value' => $scope(DB::table('students'), 'students')->whereBetween('admission_date', [$bucket['from']->toDateString(), $bucket['to']->toDateString()])->count()];
             }
         }
         $financeTrend = [];
         foreach ($monthBuckets() as $bucket) {
             $revenue = null;
             if (Schema::hasTable('payments') && Schema::hasColumn('payments', 'confirmed_at')) {
-                $revenue = (float) DB::table('payments')->where('tenant_id', $tenantId)->where('status', 'confirmed')->whereBetween('confirmed_at', [$bucket['from'], $bucket['to']])->sum('amount');
+                $revenue = (float) $scope(DB::table('payments'), 'payments')->where('status', 'confirmed')->whereBetween('confirmed_at', [$bucket['from'], $bucket['to']])->sum('amount');
             }
             $expenses = null;
             if (Schema::hasTable('expenses') && Schema::hasColumn('expenses', 'paid_at')) {
-                $expenses = (float) DB::table('expenses')->where('tenant_id', $tenantId)->where('status', 'paid')->whereBetween('paid_at', [$bucket['from'], $bucket['to']])->sum('amount');
+                $expenses = (float) $scope(DB::table('expenses'), 'expenses')->where('status', 'paid')->whereBetween('paid_at', [$bucket['from'], $bucket['to']])->sum('amount');
             }
             $financeTrend[] = ['label' => $bucket['label'], 'revenue' => $revenue, 'expenses' => $expenses];
         }
         $attendanceRate = null;
         if (Schema::hasTable('student_attendance_records')) {
-            $attendanceQuery = DB::table('student_attendance_records')->where('tenant_id', $tenantId);
+            $attendanceQuery = $scope(DB::table('student_attendance_records'), 'student_attendance_records');
             $attendanceTotal = (clone $attendanceQuery)->count();
             if ($attendanceTotal > 0) {
                 $attended = (clone $attendanceQuery)->whereIn('status', ['present', 'late', 'excused'])->count();
@@ -66,24 +72,24 @@ class DashboardController
         }
         $academicPerformance = null;
         if (Schema::hasTable('student_subject_grade_versions') && Schema::hasColumn('student_subject_grade_versions', 'percentage')) {
-            $grades = DB::table('student_subject_grade_versions')->where('tenant_id', $tenantId)->whereNotNull('percentage');
+            $grades = $scope(DB::table('student_subject_grade_versions'), 'student_subject_grade_versions')->whereNotNull('percentage');
             $gradedSubjects = (clone $grades)->count();
             $academicPerformance = ['average_percentage' => $gradedSubjects ? round((float) (clone $grades)->avg('percentage'), 2) : null, 'graded_subjects' => $gradedSubjects];
         }
         $notifications = [];
         $notificationCount = null;
         if (Schema::hasTable('notifications')) {
-            $notificationQuery = DB::table('notifications')->where('tenant_id', $tenantId);
+            $notificationQuery = $scope(DB::table('notifications'), 'notifications');
             $notificationCount = (clone $notificationQuery)->count();
             $notifications = (clone $notificationQuery)->orderByDesc('created_at')->limit(8)->get();
         }
         $calendar = [];
         if (Schema::hasTable('academic_calendar_events')) {
-            $calendar = DB::table('academic_calendar_events')->where('tenant_id', $tenantId)->whereDate('ends_on', '>=', today())->orderBy('starts_on')->limit(8)->get();
+            $calendar = $scope(DB::table('academic_calendar_events'), 'academic_calendar_events')->whereDate('ends_on', '>=', today())->orderBy('starts_on')->limit(8)->get();
         }
         $upcomingExaminationSessions = [];
         if (Schema::hasTable('examination_sessions')) {
-            $upcomingExaminationSessions = DB::table('examination_sessions')->where('tenant_id', $tenantId)->whereDate('service_date', '>=', today())->orderBy('service_date')->orderBy('starts_at')->limit(8)->get();
+            $upcomingExaminationSessions = $scope(DB::table('examination_sessions'), 'examination_sessions')->whereDate('service_date', '>=', today())->orderBy('service_date')->orderBy('starts_at')->limit(8)->get();
         }
 
         return response()->json([
@@ -96,21 +102,21 @@ class DashboardController
                 'guardians' => $count('guardians'),
                 'active_classes' => $countWhere('academic_classes', 'status', ['active', 'published']),
                 'attendance_today' => Schema::hasTable('student_attendance_records')
-                    ? DB::table('student_attendance_records')->where('tenant_id', $tenantId)->whereDate('service_date', today())->count()
+                    ? $scope(DB::table('student_attendance_records'), 'student_attendance_records')->whereDate('service_date', today())->count()
                     : null,
                 'attendance_rate' => $attendanceRate,
                 'pending_admissions' => Schema::hasTable('admission_applications')
-                    ? DB::table('admission_applications')->where('tenant_id', $tenantId)->whereIn('status', ['draft', 'submitted', 'under_review'])->count()
+                    ? $scope(DB::table('admission_applications'), 'admission_applications')->whereIn('status', ['draft', 'submitted', 'under_review'])->count()
                     : null,
                 'upcoming_examinations' => $countWhere('examinations', 'status', ['scheduled', 'published']),
                 'outstanding_fees' => $sum('invoices', 'balance'),
                 'total_revenue' => $sum('payments', 'amount', 'confirmed'),
                 'total_expenses' => $sum('expenses', 'amount', 'paid'),
                 'recent_payments' => Schema::hasTable('payments')
-                    ? DB::table('payments')->where('tenant_id', $tenantId)->orderByDesc('confirmed_at')->limit(5)->get()
+                    ? $scope(DB::table('payments'), 'payments')->orderByDesc('confirmed_at')->limit(5)->get()
                     : [],
                 'recent_activities' => Schema::hasTable('audit_logs')
-                    ? DB::table('audit_logs')->where('tenant_id', $tenantId)->orderByDesc('created_at')->limit(8)->get()
+                    ? $scope(DB::table('audit_logs'), 'audit_logs')->orderByDesc('created_at')->limit(8)->get()
                     : [],
                 'academic_performance' => $academicPerformance,
                 'notifications' => $notifications,

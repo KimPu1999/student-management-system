@@ -13,4 +13,4 @@
 | React/Flutter implementation | BLOCKED | Toolchains unavailable |
 | Browser verification/screenshots | BLOCKED | Browser tooling unavailable |
 
-The verified scope is the implemented clinic/health/medication/purchasing/stock/fixed-asset baseline. Facilities maintenance, asset assignment/verification, private health disclosure workflows, financial posting, and reconciliation remain unverified or deferred.
+The verified scope includes clinic/health/medication, private health disclosure audit, facility booking/maintenance, purchasing/stock, and fixed-asset registration/depreciation/assignment/disposal workflows. Full clinical reporting, asset verification sessions, financial posting links, and reconciliation remain unverified or deferred.

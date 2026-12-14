@@ -13,8 +13,8 @@ Phase 22 adds the additive inventory, procurement, fixed-asset, school-health, a
 
 ## Remaining/deferred
 
-Full operations services/policies, concurrent stock posting, facilities/maintenance runtime, asset assignment/verification, private health disclosure delivery, finance/accounting integration, PDF/spreadsheet jobs, React/Flutter clients, browser verification, screenshots, and production operations tests remain deferred. The implemented clinic/health/medication/purchasing/stock/fixed-asset baseline is covered by `make acceptance` against a disposable PostgreSQL tenant.
+Full operations services/policies, concurrent stock posting, asset verification sessions, finance/accounting integration, PDF/spreadsheet jobs, React/Flutter clients, browser verification, screenshots, and production operations tests remain deferred. The implemented clinic/health/medication/disclosure, facilities/maintenance, purchasing/stock, and fixed-asset registration/depreciation/assignment/disposal baseline is covered by `make acceptance` against a disposable PostgreSQL tenant.
 
 ## Decision
 
-**NO-GO for full Phase 23 sign-off.** Runtime clinic/health/medication, purchase order, goods receipt, stock movement, balance projection, and fixed-asset registration/depreciation/disposal behavior is verified; facilities, private disclosure, financial posting, and reconciliation controls remain incomplete.
+**NO-GO for full Phase 22 sign-off.** Runtime clinic/health/medication/disclosure, facility booking/maintenance, purchase order, goods receipt, stock movement, balance projection, and fixed-asset registration/depreciation/assignment/disposal behavior is verified; full clinical reporting, verification sessions, financial posting, and reconciliation controls remain incomplete.

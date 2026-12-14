@@ -2,8 +2,7 @@
 
 import Link from 'next/link';
 import { FormEvent, useState } from 'react';
-
-const apiBase = process.env.NEXT_PUBLIC_API_URL || 'http://127.0.0.1:8000';
+import { apiFetch } from '../lib/api';
 
 export default function AdminLogin() {
   const [error, setError] = useState('');
@@ -15,12 +14,10 @@ export default function AdminLogin() {
     setError('');
     const form = new FormData(event.currentTarget);
     try {
-      await fetch(apiBase + '/sanctum/csrf-cookie', { credentials: 'include' });
-      const xsrf = decodeURIComponent(document.cookie.split('; ').find((cookie) => cookie.startsWith('XSRF-TOKEN='))?.split('=')[1] || '');
-      const response = await fetch(apiBase + '/api/v1/auth/login', {
+      const response = await apiFetch('/api/v1/auth/login', {
         method: 'POST',
         credentials: 'include',
-        headers: { Accept: 'application/json', 'Content-Type': 'application/json', 'X-XSRF-TOKEN': xsrf },
+        headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
         body: JSON.stringify(Object.fromEntries(form)),
       });
       const body = await response.json();

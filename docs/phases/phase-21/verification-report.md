@@ -13,4 +13,4 @@
 | React/Flutter implementation | BLOCKED | Toolchains unavailable |
 | Browser verification/screenshots | BLOCKED | Browser tooling unavailable |
 
-The verified scope is the implemented allocation/roll-call/incident/guardian-handover/emergency-muster/fee baseline. Visitor management, leave/outpass, dining, maintenance, notifications, and reconciliation remain unverified or deferred.
+The verified scope includes allocation/roll-call/incident/guardian-handover/emergency-muster/fee, leave/outpass, visitor, meal service, maintenance, inspection, and inventory-assignment workflows. Notifications, full reconciliation, and operational reporting remain unverified or deferred.

@@ -9,11 +9,12 @@ Phase 06 adds the secure student/admission data foundation: tenant/branch-scoped
 - `backend/database/phase-06-students.sql` with UUIDs, tenant ownership, composite tenant/branch foreign keys, unique references, lifecycle tables, and restrictive deletion behavior.
 - `backend/database/phase-06-permission-catalog.sql` with admissions, student, document, medical, and export permissions.
 - Student-domain, admission, privacy, file-storage, admissions, and student module documentation.
+- Runtime student/admission workflows for creation, enrollment, public intake, admission review/approval/conversion, and tenant-scoped student document registration/review are implemented and covered by disposable acceptance.
 
 ## Blocked/deferred
 
-Laravel models/controllers/policies/services, real admission APIs, PostgreSQL execution, private storage/S3 integration, PDF/QR/barcode generation, public Next.js admission forms, React student pages, Flutter student workflows, import/export processing, duplicate detection runtime, browser verification, screenshots, and tests require unavailable Laravel/npm/PostgreSQL/Redis/Flutter/Docker/browser tooling.
+Private storage/S3 integration, document scanning/delivery, PDF/QR/barcode generation, complete public/React/Flutter student surfaces, import/export processing, duplicate detection runtime, browser verification, screenshots, and provider-backed tests remain deferred. The verified Laravel/PostgreSQL student/admission baseline is recorded in the Phase 06 verification report.
 
 ## Decision
 
-**NO-GO for Phase 07.** The data contract is prepared, but no student or admission workflow is claimed as runtime-complete until the actual backend, storage, and integration tests are available.
+**NO-GO for Phase 07.** The student/admission baseline is runtime-verified, but the complete storage, document, policy, client, and integration surface is not complete.

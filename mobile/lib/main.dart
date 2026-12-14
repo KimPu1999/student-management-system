@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -16,49 +18,93 @@ class Workspace {
 }
 
 class MobileSession {
-  final String token; final String name; final String email; final List<Workspace> workspaces; final String? workspaceId;
-  const MobileSession({required this.token, required this.name, required this.email, required this.workspaces, this.workspaceId});
-  MobileSession copyWith({String? workspaceId}) => MobileSession(token: token, name: name, email: email, workspaces: workspaces, workspaceId: workspaceId ?? this.workspaceId);
+  final String token; final String name; final String email; final List<Workspace> workspaces; final String? workspaceId; final String? expiresAt;
+  const MobileSession({required this.token, required this.name, required this.email, required this.workspaces, this.workspaceId, this.expiresAt});
+  MobileSession copyWith({String? workspaceId}) => MobileSession(token: token, name: name, email: email, workspaces: workspaces, workspaceId: workspaceId ?? this.workspaceId, expiresAt: expiresAt);
 }
 
 class SessionController extends StateNotifier<MobileSession?> {
   final Dio dio; final FlutterSecureStorage storage;
-  SessionController(this.dio, this.storage) : super(null);
+  SessionController(this.dio, this.storage) : super(null) { unawaited(restore()); }
 
   Future<String?> login(String email, String password) async {
     final tokenResponse = await dio.post('/api/v1/auth/token', data: {'email': email, 'password': password, 'device_name': 'educore-mobile'});
     if (tokenResponse.statusCode == 202 && tokenResponse.data['code'] == 'MFA_REQUIRED') return tokenResponse.data['data']['challenge_id'] as String;
-    await _completeLogin(tokenResponse.data['data']['token'] as String);
+    final data = tokenResponse.data['data'] as Map<String, dynamic>;
+    await _completeLogin(data['token'] as String, expiresAt: data['expires_at']?.toString());
     return null;
   }
 
-  Future<void> verifyMfa(String challengeId, String code) async {
-    final response = await dio.post('/api/v1/auth/mfa/verify', data: {'challenge_id': challengeId, 'code': code});
-    await _completeLogin(response.data['data']['token'] as String);
+  Future<void> verifyMfa(String challengeId, {String? code, String? recoveryCode}) async {
+    final payload = <String, dynamic>{'challenge_id': challengeId};
+    if (code != null && code.isNotEmpty) payload['code'] = code;
+    if (recoveryCode != null && recoveryCode.isNotEmpty) payload['recovery_code'] = recoveryCode;
+    final response = await dio.post('/api/v1/auth/mfa/verify', data: payload);
+    final data = response.data['data'] as Map<String, dynamic>;
+    await _completeLogin(data['token'] as String, expiresAt: data['expires_at']?.toString());
   }
 
-  Future<void> _completeLogin(String token) async {
+  Future<void> restore() async {
+    final token = await storage.read(key: 'access_token');
+    if (token == null || token.isEmpty) return;
+    final expiresAt = await storage.read(key: 'access_token_expires_at');
+    final expiry = expiresAt == null ? null : DateTime.tryParse(expiresAt);
+    if (expiry != null && expiry.isBefore(DateTime.now().toUtc())) {
+      await _clearLocalSession();
+      return;
+    }
+    try {
+      await _completeLogin(token, expiresAt: expiresAt);
+    } on DioException {
+      await _clearLocalSession();
+    }
+  }
+
+  Future<void> _completeLogin(String token, {String? expiresAt}) async {
     await storage.write(key: 'access_token', value: token);
-    final me = await dio.get('/api/v1/auth/me', options: Options(headers: {'Authorization': 'Bearer $token'}));
-    final data = me.data['data'] as Map<String, dynamic>;
-    final memberships = (data['memberships'] as List<dynamic>? ?? []).map((raw) { final item = raw as Map<String, dynamic>; return Workspace(id: item['id'] as String, name: item['name'] as String, roles: (item['roles'] as List<dynamic>? ?? []).map((role) => role.toString()).toList()); }).toList();
-    final selected = await storage.read(key: 'tenant_id');
-    state = MobileSession(token: token, name: (data['user']['name'] as String?) ?? email, email: (data['user']['email'] as String?) ?? email, workspaces: memberships, workspaceId: selected);
+    if (expiresAt != null && expiresAt.isNotEmpty) await storage.write(key: 'access_token_expires_at', value: expiresAt);
+    try {
+      final me = await dio.get('/api/v1/auth/me', options: Options(headers: {'Authorization': 'Bearer $token'}));
+      final data = me.data['data'] as Map<String, dynamic>;
+      final user = (data['user'] as Map<String, dynamic>?) ?? const <String, dynamic>{};
+      final memberships = (data['memberships'] as List<dynamic>? ?? []).map((raw) { final item = raw as Map<String, dynamic>; return Workspace(id: item['id'] as String, name: item['name'] as String, roles: (item['roles'] as List<dynamic>? ?? []).map((role) => role.toString()).toList()); }).toList();
+      final selected = await storage.read(key: 'tenant_id');
+      final selectedWorkspace = selected != null && memberships.any((workspace) => workspace.id == selected) ? selected : null;
+      if (selected != null && selectedWorkspace == null) await storage.delete(key: 'tenant_id');
+      state = MobileSession(token: token, name: (user['name'] as String?) ?? 'EDUCORE user', email: (user['email'] as String?) ?? '', workspaces: memberships, workspaceId: selectedWorkspace, expiresAt: expiresAt);
+    } catch (error) {
+      await _clearLocalSession();
+      rethrow;
+    }
   }
 
   Future<void> selectWorkspace(Workspace workspace) async { await storage.write(key: 'tenant_id', value: workspace.id); if (state != null) state = state!.copyWith(workspaceId: workspace.id); }
-  Future<void> logout() async { await storage.delete(key: 'access_token'); await storage.delete(key: 'tenant_id'); state = null; }
+  Future<void> logout() async {
+    final token = state?.token ?? await storage.read(key: 'access_token');
+    if (token != null && token.isNotEmpty) {
+      try { await dio.post('/api/v1/auth/logout', options: Options(headers: {'Authorization': 'Bearer $token'})); } on DioException { /* local purge still completes offline logout */ }
+    }
+    await _clearLocalSession();
+  }
+
+  Future<void> _clearLocalSession() async {
+    await storage.delete(key: 'access_token');
+    await storage.delete(key: 'access_token_expires_at');
+    await storage.delete(key: 'tenant_id');
+    state = null;
+  }
 }
 
 final routerProvider = Provider<GoRouter>((ref) => GoRouter(
   initialLocation: '/login',
   routes: [
     GoRoute(path: '/login', builder: (_, __) => const LoginPage()),
-    GoRoute(path: '/mfa', builder: (_, state) => MfaPage(challengeId: state.extra as String)),
+    GoRoute(path: '/mfa', builder: (_, state) { final challengeId = state.extra?.toString() ?? ''; return challengeId.isEmpty ? const LoginPage() : MfaPage(challengeId: challengeId); }),
     GoRoute(path: '/workspace-selection', builder: (_, __) => const WorkspaceSelectionPage()),
     GoRoute(path: '/student/home', builder: (_, __) => const StudentHomePage()),
     GoRoute(path: '/teacher/home', builder: (_, __) => const PortalHomePage(role: 'Teacher')),
     GoRoute(path: '/guardian/home', builder: (_, __) => const PortalHomePage(role: 'Guardian')),
+    GoRoute(path: '/portal/resource/:resource', builder: (_, state) => PortalResourcePage(resource: state.pathParameters['resource'] ?? 'notifications', portalType: state.uri.queryParameters['portal_type'] ?? 'student')),
     GoRoute(path: '/profile', builder: (_, __) => const ProfilePage()),
     GoRoute(path: '/settings', builder: (_, __) => const SettingsPage()),
     GoRoute(path: '/sync-status', builder: (_, __) => const SyncStatusPage()),
@@ -105,16 +151,17 @@ class MfaPage extends ConsumerStatefulWidget {
 }
 
 class _MfaPageState extends ConsumerState<MfaPage> {
-  final code = TextEditingController(); bool busy = false; String? error;
-  @override void dispose() { code.dispose(); super.dispose(); }
+  final code = TextEditingController(); final recoveryCode = TextEditingController(); bool busy = false; String? error;
+  @override void dispose() { code.dispose(); recoveryCode.dispose(); super.dispose(); }
   Future<void> submit() async {
-    if (code.text.trim().length != 6) { setState(() => error = 'Enter the six-digit authenticator code.'); return; }
+    final totp = code.text.trim(); final recovery = recoveryCode.text.trim();
+    if (totp.length != 6 && recovery.isEmpty) { setState(() => error = 'Enter a six-digit authenticator code or a recovery code.'); return; }
     setState(() { busy = true; error = null; });
-    try { await ref.read(sessionProvider.notifier).verifyMfa(widget.challengeId, code.text.trim()); if (mounted) context.go('/workspace-selection'); }
+    try { await ref.read(sessionProvider.notifier).verifyMfa(widget.challengeId, code: totp.length == 6 ? totp : null, recoveryCode: recovery.isEmpty ? null : recovery); if (mounted) context.go('/workspace-selection'); }
     on DioException catch (exception) { setState(() => error = exception.response?.data?['message']?.toString() ?? 'MFA verification failed.'); }
     finally { if (mounted) setState(() => busy = false); }
   }
-  @override Widget build(BuildContext context) => Scaffold(body: SafeArea(child: Center(child: ConstrainedBox(constraints: const BoxConstraints(maxWidth: 430), child: Padding(padding: const EdgeInsets.all(24), child: Column(mainAxisSize: MainAxisSize.min, children: [const Icon(Icons.security, size: 64), const SizedBox(height: 20), Text('Verify sign in', style: Theme.of(context).textTheme.headlineMedium), const SizedBox(height: 8), const Text('Enter the code from your authenticator app.'), const SizedBox(height: 24), TextField(controller: code, keyboardType: TextInputType.number, maxLength: 6, decoration: const InputDecoration(labelText: 'Authenticator code', border: OutlineInputBorder()), onSubmitted: (_) => submit()), if (error != null) Padding(padding: const EdgeInsets.only(top: 10), child: Text(error!, style: TextStyle(color: Theme.of(context).colorScheme.error))), const SizedBox(height: 16), SizedBox(width: double.infinity, child: FilledButton(onPressed: busy ? null : submit, child: Text(busy ? 'Verifying…' : 'Verify'))]))))));
+  @override Widget build(BuildContext context) => Scaffold(body: SafeArea(child: Center(child: ConstrainedBox(constraints: const BoxConstraints(maxWidth: 430), child: Padding(padding: const EdgeInsets.all(24), child: Column(mainAxisSize: MainAxisSize.min, children: [const Icon(Icons.security, size: 64), const SizedBox(height: 20), Text('Verify sign in', style: Theme.of(context).textTheme.headlineMedium), const SizedBox(height: 8), const Text('Enter the code from your authenticator app or use a recovery code.'), const SizedBox(height: 24), TextField(controller: code, keyboardType: TextInputType.number, maxLength: 6, decoration: const InputDecoration(labelText: 'Authenticator code', border: OutlineInputBorder()), onSubmitted: (_) => submit()), const SizedBox(height: 8), TextField(controller: recoveryCode, decoration: const InputDecoration(labelText: 'Recovery code', border: OutlineInputBorder()), onSubmitted: (_) => submit()), if (error != null) Padding(padding: const EdgeInsets.only(top: 10), child: Text(error!, style: TextStyle(color: Theme.of(context).colorScheme.error))), const SizedBox(height: 16), SizedBox(width: double.infinity, child: FilledButton(onPressed: busy ? null : submit, child: Text(busy ? 'Verifying…' : 'Verify'))]))))));
 }
 
 class WorkspaceSelectionPage extends ConsumerWidget {
@@ -132,9 +179,9 @@ class PortalHomePage extends ConsumerWidget {
   final String role;
   const PortalHomePage({super.key, required this.role});
 
-  Future<Response<dynamic>> module(WidgetRef ref, String key) {
+  Future<Response<dynamic>> portal(WidgetRef ref) {
     final session = ref.read(sessionProvider);
-    return ref.read(apiProvider).get('/api/v1/modules/$key', options: Options(headers: {'Authorization': 'Bearer ${session?.token}', 'X-Tenant-Id': session?.workspaceId}));
+    return ref.read(apiProvider).get('/api/v1/portal/overview', queryParameters: {'portal_type': role.toLowerCase()}, options: Options(headers: {'Authorization': 'Bearer ${session?.token}', 'X-Tenant-Id': session?.workspaceId}));
   }
 
   @override
@@ -142,20 +189,38 @@ class PortalHomePage extends ConsumerWidget {
     final session = ref.watch(sessionProvider);
     final tenantId = session?.workspaceId;
     if (session == null || tenantId == null) return const Scaffold(body: Center(child: Text('Choose a school workspace first.')));
-    final cards = role == 'Student'
-        ? const [('student-attendance', 'Attendance', Icons.calendar_today), ('timetable', 'Timetable', Icons.schedule), ('results', 'Examination results', Icons.assessment), ('courses', 'LMS courses', Icons.school), ('assignments', 'Assignments', Icons.assignment), ('outstanding-balances', 'Fees', Icons.payments), ('notifications', 'Notifications', Icons.notifications)]
-        : role == 'Teacher'
-            ? const [('student-attendance', 'Class attendance', Icons.fact_check), ('timetable', 'Timetable', Icons.schedule), ('assignments', 'Assignments', Icons.assignment), ('courses', 'Courses', Icons.school), ('notifications', 'Notifications', Icons.notifications)]
-            : const [('student-attendance', 'Learner attendance', Icons.calendar_today), ('results', 'Results', Icons.assessment), ('outstanding-balances', 'Fees', Icons.payments), ('notifications', 'Notifications', Icons.notifications)];
-    return Scaffold(appBar: AppBar(title: Text('$role portal'), actions: [IconButton(onPressed: () => context.go('/profile'), icon: const Icon(Icons.account_circle_outlined)), IconButton(onPressed: () => context.go('/settings'), icon: const Icon(Icons.settings_outlined)), IconButton(onPressed: () => context.go('/sync-status'), icon: const Icon(Icons.sync))]), body: ListView(padding: const EdgeInsets.all(20), children: [Text('Welcome, ${session.name}', style: Theme.of(context).textTheme.headlineSmall), Text(session.email, style: Theme.of(context).textTheme.bodySmall), const SizedBox(height: 18), ...cards.map((card) => LiveModuleCard(title: card.$2, icon: card.$3, future: module(ref, card.$1)))]);
+    return Scaffold(appBar: AppBar(title: Text('$role portal'), actions: [IconButton(onPressed: () => context.go('/profile'), icon: const Icon(Icons.account_circle_outlined)), IconButton(onPressed: () => context.go('/settings'), icon: const Icon(Icons.settings_outlined)), IconButton(onPressed: () => context.go('/sync-status'), icon: const Icon(Icons.sync))]), body: ListView(padding: const EdgeInsets.all(20), children: [Text('Welcome, ${session.name}', style: Theme.of(context).textTheme.headlineSmall), Text(session.email, style: Theme.of(context).textTheme.bodySmall), const SizedBox(height: 18), FutureBuilder<Response<dynamic>>(future: portal(ref), builder: (context, snapshot) { if (snapshot.connectionState == ConnectionState.waiting) return const LinearProgressIndicator(); if (snapshot.hasError) return Text('Portal data is unavailable for this workspace.', style: TextStyle(color: Theme.of(context).colorScheme.error)); final payload = snapshot.data?.data?['data'] as Map<String, dynamic>? ?? {}; final summary = payload['summary'] as Map<String, dynamic>? ?? {}; final links = payload['module_links'] as List<dynamic>? ?? []; return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [PortalSummaryCard(summary: summary), const SizedBox(height: 12), ...links.map((link) => PortalLinkCard(moduleKey: link.toString(), portalType: role.toLowerCase()))]); })]);
   }
 }
 
-class LiveModuleCard extends StatelessWidget {
-  final String title; final IconData icon; final Future<Response<dynamic>> future;
-  const LiveModuleCard({super.key, required this.title, required this.icon, required this.future});
+class PortalLinkCard extends StatelessWidget {
+  final String moduleKey; final String portalType;
+  const PortalLinkCard({super.key, required this.moduleKey, required this.portalType});
   @override
-  Widget build(BuildContext context) => Card(child: FutureBuilder<Response<dynamic>>(future: future, builder: (context, snapshot) { if (snapshot.connectionState == ConnectionState.waiting) return ListTile(leading: Icon(icon), title: Text(title), subtitle: const LinearProgressIndicator()); if (snapshot.hasError) return ListTile(leading: Icon(icon), title: Text(title), subtitle: const Text('Unavailable for this workspace.')); final rows = snapshot.data?.data?['data']?['rows']?['data'] as List<dynamic>? ?? []; return ListTile(leading: Icon(icon), title: Text(title), subtitle: Text(rows.isEmpty ? 'No records yet.' : '${rows.length} live record${rows.length == 1 ? '' : 's'}'), trailing: const Icon(Icons.chevron_right)); }));
+  Widget build(BuildContext context) {
+    final labels = <String, String>{'student-attendance': 'Student attendance', 'teacher-attendance': 'Staff attendance', 'timetable': 'Timetable', 'results': 'Examination results', 'courses': 'LMS courses', 'assignments': 'Assignments', 'outstanding-balances': 'Fees', 'notifications': 'Notifications'};
+    final icons = <String, IconData>{'student-attendance': Icons.calendar_today, 'teacher-attendance': Icons.badge, 'timetable': Icons.schedule, 'results': Icons.assessment, 'courses': Icons.school, 'assignments': Icons.assignment, 'outstanding-balances': Icons.payments, 'notifications': Icons.notifications};
+    return Card(child: ListTile(onTap: () => context.go('/portal/resource/$moduleKey?portal_type=$portalType'), leading: Icon(icons[moduleKey] ?? Icons.apps), title: Text(labels[moduleKey] ?? moduleKey), subtitle: const Text('Live authorized portal data'), trailing: const Icon(Icons.chevron_right)));
+  }
+}
+
+class PortalSummaryCard extends StatelessWidget {
+  final Map<String, dynamic> summary;
+  const PortalSummaryCard({super.key, required this.summary});
+  @override
+  Widget build(BuildContext context) => Card(child: Padding(padding: const EdgeInsets.all(16), child: Wrap(spacing: 18, runSpacing: 12, children: [Text('Attendance ${summary['attendance']?['rate'] ?? '—'}%'), Text('Results ${summary['results'] ?? 0}'), Text('Courses ${summary['courses'] ?? 0}'), Text('Assignments ${summary['assignments'] ?? 0}'), Text('Fees ${summary['outstanding_balance'] ?? 0}')] )));
+}
+
+class PortalResourcePage extends ConsumerWidget {
+  final String resource; final String portalType;
+  const PortalResourcePage({super.key, required this.resource, required this.portalType});
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final session = ref.watch(sessionProvider);
+    if (session == null || session.workspaceId == null) return const Scaffold(body: Center(child: Text('Choose a school workspace first.')));
+    final future = ref.read(apiProvider).get('/api/v1/portal/resources/$resource', queryParameters: {'portal_type': portalType}, options: Options(headers: {'Authorization': 'Bearer ${session.token}', 'X-Tenant-Id': session.workspaceId}));
+    return Scaffold(appBar: AppBar(title: Text(resource.replaceAll('-', ' '))), body: FutureBuilder<Response<dynamic>>(future: future, builder: (context, snapshot) { if (snapshot.connectionState == ConnectionState.waiting) return const Center(child: CircularProgressIndicator()); if (snapshot.hasError) return Center(child: Text('Portal data is unavailable for this workspace.', style: TextStyle(color: Theme.of(context).colorScheme.error))); final records = snapshot.data?.data?['data']?['records'] as List<dynamic>? ?? []; if (records.isEmpty) return const Center(child: Text('No records are available yet.')); return ListView.builder(padding: const EdgeInsets.all(16), itemCount: records.length, itemBuilder: (_, index) { final record = records[index] as Map<String, dynamic>; return Card(child: ListTile(title: Text(record['title_en']?.toString() ?? record['invoice_number']?.toString() ?? record['status']?.toString() ?? resource), subtitle: Text(record.entries.map((entry) => '${entry.key}: ${entry.value}').join(' · '))); }); }));
+  }
 }
 
 class ProfilePage extends ConsumerWidget {

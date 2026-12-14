@@ -16,12 +16,20 @@ class PublicController
             'email' => ['required', 'email', 'max:190'],
             'subject' => ['required', 'string', 'max:200'],
             'message' => ['required', 'string', 'min:10', 'max:5000'],
+            'tenant_slug' => ['nullable', 'string', 'max:120'],
             'website' => ['nullable', 'size:0'],
         ]);
+        $tenantId = null;
+        if (!empty($validated['tenant_slug'])) {
+            $tenant = DB::table('tenants')->where('slug', $validated['tenant_slug'])->where('status', 'active')->first();
+            abort_if(!$tenant, 404, 'School workspace not found.');
+            $tenantId = $tenant->id;
+        }
+        unset($validated['tenant_slug']);
         unset($validated['website']);
         $id = (string) str()->uuid();
         try {
-            DB::table('contact_messages')->insert([...$validated, 'id' => $id, 'status' => 'new', 'created_at' => now(), 'updated_at' => now()]);
+            DB::table('contact_messages')->insert([...$validated, 'id' => $id, 'tenant_id' => $tenantId, 'status' => 'new', 'created_at' => now(), 'updated_at' => now()]);
         } catch (QueryException $exception) {
             report($exception);
             return response()->json(['success' => false, 'message' => 'The contact service is temporarily unavailable.', 'code' => 'CONTACT_SERVICE_UNAVAILABLE'], 503);

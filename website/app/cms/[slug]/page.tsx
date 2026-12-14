@@ -4,7 +4,7 @@ import Link from 'next/link';
 import { useParams } from 'next/navigation';
 import { useEffect, useState } from 'react';
 
-const apiBase = process.env.NEXT_PUBLIC_API_URL || 'http://127.0.0.1:8000';
+const apiBase = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000';
 const tenantSlug = process.env.NEXT_PUBLIC_TENANT_SLUG || 'educore-test-school';
 
 export default function CmsPage() {
