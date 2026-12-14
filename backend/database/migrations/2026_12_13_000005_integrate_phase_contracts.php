@@ -3,6 +3,7 @@
 use Illuminate\Database\Migrations\Migration;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\File;
+use App\Support\DatabaseUuid;
 
 return new class extends Migration
 {
@@ -13,6 +14,7 @@ return new class extends Migration
      */
     public function up(): void
     {
+        $uuidDefault = DatabaseUuid::expression();
         $structuralContracts = [
             'schema.sql',
             'phase-03-tenancy.sql',
@@ -76,6 +78,12 @@ return new class extends Migration
 
             $sql = trim(File::get($path));
             if ($sql !== '') {
+                // Phase SQL predates restricted PostgreSQL roles. Keep the
+                // additive contracts, but remove extension installation from
+                // the raw batch and use the transaction-safe UUID expression.
+                $sql = preg_replace('/CREATE EXTENSION IF NOT EXISTS pgcrypto;?/i', '', $sql) ?? $sql;
+                $sql = preg_replace('/CREATE SCHEMA IF NOT EXISTS analytics;?/i', '', $sql) ?? $sql;
+                $sql = str_replace('gen_random_uuid()', $uuidDefault, $sql);
                 DB::unprepared($sql);
             }
 
@@ -85,7 +93,10 @@ return new class extends Migration
             if ($contract === 'phase-05-dashboard.sql') {
                 DB::statement('CREATE UNIQUE INDEX IF NOT EXISTS students_id_tenant_unique ON students(id, tenant_id)');
                 $phaseSix = database_path('phase-06-students.sql');
-                DB::unprepared(File::get($phaseSix));
+                $phaseSixSql = File::get($phaseSix);
+                $phaseSixSql = preg_replace('/CREATE EXTENSION IF NOT EXISTS pgcrypto;?/i', '', $phaseSixSql) ?? $phaseSixSql;
+                $phaseSixSql = preg_replace('/CREATE SCHEMA IF NOT EXISTS analytics;?/i', '', $phaseSixSql) ?? $phaseSixSql;
+                DB::unprepared(str_replace('gen_random_uuid()', $uuidDefault, $phaseSixSql));
             }
         }
     }

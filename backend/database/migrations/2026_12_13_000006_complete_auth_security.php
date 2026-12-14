@@ -4,6 +4,7 @@ use Illuminate\Database\Migrations\Migration;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\DB;
+use App\Support\DatabaseUuid;
 
 return new class extends Migration
 {
@@ -23,8 +24,9 @@ return new class extends Migration
         }
 
         if (!Schema::hasTable('email_verification_tokens')) {
-            Schema::create('email_verification_tokens', function (Blueprint $table): void {
-                $table->uuid('id')->default(DB::raw('gen_random_uuid()'))->primary();
+            $uuidDefault = DatabaseUuid::expression();
+            Schema::create('email_verification_tokens', function (Blueprint $table) use ($uuidDefault): void {
+                $table->uuid('id')->default(DB::raw($uuidDefault))->primary();
                 $table->uuid('user_id')->constrained('users')->cascadeOnDelete();
                 $table->string('token_hash', 128)->unique();
                 $table->timestampTz('expires_at');

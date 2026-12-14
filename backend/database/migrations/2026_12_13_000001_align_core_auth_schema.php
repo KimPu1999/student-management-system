@@ -4,15 +4,16 @@ use Illuminate\Database\Migrations\Migration;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\DB;
+use App\Support\DatabaseUuid;
 
 return new class extends Migration
 {
     public function up(): void
     {
-        DB::statement('CREATE EXTENSION IF NOT EXISTS pgcrypto');
+        $uuidDefault = DatabaseUuid::expression();
         if (!Schema::hasTable('users')) {
-            Schema::create('users', function (Blueprint $table): void {
-                $table->uuid('id')->default(DB::raw('gen_random_uuid()'))->primary();
+            Schema::create('users', function (Blueprint $table) use ($uuidDefault): void {
+                $table->uuid('id')->default(DB::raw($uuidDefault))->primary();
                 $table->string('name', 160);
                 $table->string('email', 190)->unique();
                 $table->timestamp('email_verified_at')->nullable();

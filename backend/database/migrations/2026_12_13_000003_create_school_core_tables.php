@@ -4,14 +4,16 @@ use Illuminate\Database\Migrations\Migration;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
+use App\Support\DatabaseUuid;
 
 return new class extends Migration
 {
     public function up(): void
     {
+        $uuidDefault = DatabaseUuid::expression();
         if (!Schema::hasTable('tenants')) {
-            Schema::create('tenants', function (Blueprint $table): void {
-                $table->uuid('id')->default(DB::raw('gen_random_uuid()'))->primary();
+            Schema::create('tenants', function (Blueprint $table) use ($uuidDefault): void {
+                $table->uuid('id')->default(DB::raw($uuidDefault))->primary();
                 $table->string('name', 160);
                 $table->string('slug', 100)->unique();
                 $table->string('status', 30)->default('active');
@@ -21,8 +23,8 @@ return new class extends Migration
             });
         }
         if (!Schema::hasTable('tenant_memberships')) {
-            Schema::create('tenant_memberships', function (Blueprint $table): void {
-                $table->uuid('id')->default(DB::raw('gen_random_uuid()'))->primary();
+            Schema::create('tenant_memberships', function (Blueprint $table) use ($uuidDefault): void {
+                $table->uuid('id')->default(DB::raw($uuidDefault))->primary();
                 $table->foreignUuid('tenant_id')->constrained('tenants')->cascadeOnDelete();
                 $table->foreignUuid('user_id')->constrained('users')->cascadeOnDelete();
                 $table->string('status', 30)->default('active');
@@ -31,8 +33,8 @@ return new class extends Migration
             });
         }
         if (!Schema::hasTable('branches')) {
-            Schema::create('branches', function (Blueprint $table): void {
-                $table->uuid('id')->default(DB::raw('gen_random_uuid()'))->primary();
+            Schema::create('branches', function (Blueprint $table) use ($uuidDefault): void {
+                $table->uuid('id')->default(DB::raw($uuidDefault))->primary();
                 $table->foreignUuid('tenant_id')->constrained('tenants')->cascadeOnDelete();
                 $table->string('name', 160);
                 $table->string('code', 50);
@@ -43,8 +45,8 @@ return new class extends Migration
             });
         }
         if (!Schema::hasTable('students')) {
-            Schema::create('students', function (Blueprint $table): void {
-                $table->uuid('id')->default(DB::raw('gen_random_uuid()'))->primary();
+            Schema::create('students', function (Blueprint $table) use ($uuidDefault): void {
+                $table->uuid('id')->default(DB::raw($uuidDefault))->primary();
                 $table->foreignUuid('tenant_id')->constrained('tenants')->restrictOnDelete();
                 $table->foreignUuid('branch_id')->constrained('branches')->restrictOnDelete();
                 $table->string('student_identifier', 40);
@@ -61,8 +63,8 @@ return new class extends Migration
             });
         }
         if (!Schema::hasTable('student_status_histories')) {
-            Schema::create('student_status_histories', function (Blueprint $table): void {
-                $table->uuid('id')->default(DB::raw('gen_random_uuid()'))->primary();
+            Schema::create('student_status_histories', function (Blueprint $table) use ($uuidDefault): void {
+                $table->uuid('id')->default(DB::raw($uuidDefault))->primary();
                 $table->foreignUuid('student_id')->constrained('students')->restrictOnDelete();
                 $table->foreignUuid('tenant_id')->constrained('tenants')->restrictOnDelete();
                 $table->string('from_status', 30)->nullable();
