@@ -37,7 +37,7 @@ No database reset, destructive migration, secret overwrite, or existing applicat
 - Changed native-development examples to avoid requiring Redis or Docker: file cache, database queue, file sessions, and local PostgreSQL defaults.
 - Added a repeatable Laravel migration for the core users/auth token/reset-token schema, including fields required by the login controller.
 - Configured UUID identity behavior on `App\\Models\\User`.
-- Added `php artisan educore:admin` for secure, idempotent administrator creation. New passwords require at least 12 characters; existing passwords are never overwritten.
+- Added `php artisan educore:admin` for secure, idempotent administrator creation. New and changed passwords require 8–12 characters; existing passwords are never overwritten.
 - Added `backend/tests/admin-command.php` to the acceptance target; it invokes the real `educore:admin:create` Artisan command and verifies persisted user/workspace/membership/role/password-hash state. The workflow harness uses a per-run reserved test IP so repeated disposable runs do not exhaust the production public-contact throttle bucket.
 - Added tenant-scoped invitation creation and one-time invited registration. Tokens are stored as SHA-256 digests, accepted users receive the invited membership/role transactionally, email verification is required before login, and replayed invitations are rejected; additive migrations reconcile the existing Phase 02 invitation schema.
 - Added public self-registration requests backed by the existing `registration_requests` contract. Passwords are hashed, terms/privacy acceptance is timestamped, and no user or tenant access is created until a later provisioning review.

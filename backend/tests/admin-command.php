@@ -24,7 +24,7 @@ $console->bootstrap();
 
 $suffix = strtoupper(substr(bin2hex(random_bytes(6)), 0, 10));
 $email = strtolower('command-admin-' . $suffix . '@example.com');
-$password = 'Command-Acceptance-' . $suffix . '!';
+$password = 'Cmd26!' . substr($suffix, 0, 4);
 $school = 'Command Acceptance School ' . $suffix;
 $status = \Illuminate\Support\Facades\Artisan::call('educore:admin:create', [
     'email' => $email,

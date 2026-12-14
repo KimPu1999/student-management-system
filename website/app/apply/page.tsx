@@ -26,13 +26,13 @@ export default function Apply() {
   }, [tenantSlug]);
 
   async function submit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault(); setBusy(true); setMessage(''); setError('');
+    event.preventDefault(); const form = event.currentTarget; if (!(form instanceof HTMLFormElement)) return; setBusy(true); setMessage(''); setError('');
     try {
-      const values = Object.fromEntries(new FormData(event.currentTarget));
+      const values = Object.fromEntries(new FormData(form));
       const response = await apiFetch('/api/v1/public/admissions/applications', { method: 'POST', headers: { Accept: 'application/json', 'Content-Type': 'application/json' }, body: JSON.stringify({ ...values, tenant_slug: tenantSlug }) });
       const body = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(body.message || 'Unable to submit your application.');
-      setMessage('Application submitted. Reference: ' + (body.data?.application?.application_reference || 'received')); event.currentTarget.reset();
+      setMessage('Application submitted. Reference: ' + (body.data?.application?.application_reference || 'received')); form.reset();
     } catch (reason) { setError(reason instanceof Error ? reason.message : 'Unable to submit your application.'); }
     finally { setBusy(false); }
   }

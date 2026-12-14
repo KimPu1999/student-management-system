@@ -90,28 +90,28 @@ if (!preg_match('/^[a-f0-9]{64}$/', $invitationToken)) exit("FAIL invitation tok
 $registered = expect(callApi($kernel, '/api/v1/auth/register', 'POST', [
     'name' => 'Acceptance Invited Teacher',
     'email' => $invitedEmail,
-    'password' => 'Invited-Registration-2026!',
-    'password_confirmation' => 'Invited-Registration-2026!',
+    'password' => 'Invite26!x',
+    'password_confirmation' => 'Invite26!x',
     'invitation_token' => $invitationToken,
 ]), [201], 'invited user registration');
 $registeredUserId = (string) ($registered['data']['user']['id'] ?? '');
 if ($registeredUserId === '' || !\Illuminate\Support\Facades\DB::table('tenant_memberships')->where('tenant_id', $tenant)->where('user_id', $registeredUserId)->where('status', 'active')->exists() || !\Illuminate\Support\Facades\DB::table('user_role_assignments')->where('tenant_id', $tenant)->where('user_id', $registeredUserId)->where('role_id', $teacherRole->id)->where('status', 'active')->exists()) {
     exit("FAIL invited registration did not persist tenant membership and role assignment.\n");
 }
-expect(callApi($kernel, '/api/v1/auth/token', 'POST', ['email' => $invitedEmail, 'password' => 'Invited-Registration-2026!', 'device_name' => 'invitation-gate-test']), [403], 'unverified invited login denial');
+expect(callApi($kernel, '/api/v1/auth/token', 'POST', ['email' => $invitedEmail, 'password' => 'Invite26!x', 'device_name' => 'invitation-gate-test']), [403], 'unverified invited login denial');
 expect(callApi($kernel, '/api/v1/auth/register', 'POST', [
     'name' => 'Replay Attempt',
     'email' => strtolower('replay-' . $suffix . '@example.com'),
-    'password' => 'Invited-Registration-2026!',
-    'password_confirmation' => 'Invited-Registration-2026!',
+    'password' => 'Replay26!x',
+    'password_confirmation' => 'Replay26!x',
     'invitation_token' => $invitationToken,
 ]), [422], 'one-time invitation replay denial');
 $selfRegistrationEmail = strtolower('workspace-request-' . $suffix . '@example.com');
 expect(callApi($kernel, '/api/v1/auth/registration-requests', 'POST', [
     'full_name' => 'Acceptance Workspace Request',
     'email' => $selfRegistrationEmail,
-    'password' => 'Workspace-Request-2026!',
-    'password_confirmation' => 'Workspace-Request-2026!',
+    'password' => 'WorkReq26!x',
+    'password_confirmation' => 'WorkReq26!x',
     'organization_name' => 'Acceptance Requested School',
     'country' => 'Myanmar',
     'contact_number' => '+959000000000',
@@ -119,7 +119,7 @@ expect(callApi($kernel, '/api/v1/auth/registration-requests', 'POST', [
     'privacy_acknowledged' => '1',
 ]), [202], 'self-registration request');
 $selfRequest = \Illuminate\Support\Facades\DB::table('registration_requests')->where('email', $selfRegistrationEmail)->latest('created_at')->first();
-if (!$selfRequest || $selfRequest->status !== 'pending_email_verification' || !\Illuminate\Support\Facades\Hash::check('Workspace-Request-2026!', $selfRequest->password_hash) || \Illuminate\Support\Facades\DB::table('users')->where('email', $selfRegistrationEmail)->exists()) {
+if (!$selfRequest || $selfRequest->status !== 'pending_email_verification' || !\Illuminate\Support\Facades\Hash::check('WorkReq26!x', $selfRequest->password_hash) || \Illuminate\Support\Facades\DB::table('users')->where('email', $selfRegistrationEmail)->exists()) {
     exit("FAIL self-registration request did not remain pending with a hashed password and no user access.\n");
 }
 \Illuminate\Support\Facades\DB::table('users')->insert(['id' => $portalUserId, 'name' => 'Acceptance Teacher Portal', 'email' => $portalEmail, 'password' => \Illuminate\Support\Facades\Hash::make('Portal-Only-2026!'), 'email_verified_at' => now(), 'status' => 'active', 'created_at' => now(), 'updated_at' => now()]);

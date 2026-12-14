@@ -26,8 +26,8 @@ Artisan::command('educore:admin {email?} {--name=} {--password=} {--school=}', f
     $user->email_verified_at ??= now();
     if ($isNew) {
         $password = (string) ($this->option('password') ?: $this->secret('Temporary password'));
-        if (strlen($password) < 12) {
-            $this->error('The password must be at least 12 characters.');
+        if (strlen($password) < 8 || strlen($password) > 12) {
+            $this->error('The password must be between 8 and 12 characters.');
             return;
         }
         $user->password = Hash::make($password);

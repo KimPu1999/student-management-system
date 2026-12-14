@@ -84,7 +84,7 @@ class AuthController
         $data = $request->validate([
             'name' => ['required', 'string', 'max:160'],
             'email' => ['required', 'email', 'max:190'],
-            'password' => ['required', 'string', 'min:12', 'max:255', 'confirmed'],
+            'password' => ['required', 'string', 'min:8', 'max:12', 'confirmed'],
             'invitation_token' => ['nullable', 'string', 'size:64'],
         ]);
         $email = strtolower(trim($data['email']));
@@ -164,7 +164,7 @@ class AuthController
         $data = $request->validate([
             'full_name' => ['required', 'string', 'max:160'],
             'email' => ['required', 'email', 'max:190'],
-            'password' => ['required', 'string', 'min:12', 'max:255', 'confirmed'],
+            'password' => ['required', 'string', 'min:8', 'max:12', 'confirmed'],
             'organization_name' => ['required', 'string', 'max:200'],
             'country' => ['required', 'string', 'max:100'],
             'contact_number' => ['nullable', 'string', 'max:40'],
@@ -252,7 +252,7 @@ class AuthController
 
     public function updatePassword(\Illuminate\Http\Request $request): JsonResponse
     {
-        $data = $request->validate(['current_password' => ['required', 'string'], 'password' => ['required', 'string', 'min:12', 'confirmed']]);
+        $data = $request->validate(['current_password' => ['required', 'string'], 'password' => ['required', 'string', 'min:8', 'max:12', 'confirmed']]);
         $user = $request->user();
         if (!Hash::check($data['current_password'], $user->password)) {
             return response()->json(['success' => false, 'message' => 'The current password is incorrect.', 'code' => 'CURRENT_PASSWORD_INVALID'], 422);
@@ -392,7 +392,7 @@ class AuthController
         $request->validate([
             'token' => ['required', 'string'],
             'email' => ['required', 'email', 'max:190'],
-            'password' => ['required', 'string', 'min:12', 'confirmed'],
+            'password' => ['required', 'string', 'min:8', 'max:12', 'confirmed'],
         ]);
 
         $status = Password::reset($request->only('email', 'password', 'password_confirmation', 'token'), function ($user, string $password): void {

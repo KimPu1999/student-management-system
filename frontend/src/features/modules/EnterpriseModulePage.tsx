@@ -40,9 +40,9 @@ export function EnterpriseModulePage({ module, tenantId, t }: { module: string; 
   const setSortColumn = (column: string) => { setSort((current) => { if (current === column) setDirection((value) => value === 'asc' ? 'desc' : 'asc'); else setDirection('asc'); return column; }); setPage(1); };
 
   async function save(event: React.FormEvent<HTMLFormElement>) {
-    event.preventDefault(); setBusy(true); setError('');
+    event.preventDefault(); const formElement = event.currentTarget; if (!(formElement instanceof HTMLFormElement)) return; setBusy(true); setError('');
     try {
-      const form = new FormData(event.currentTarget);
+      const form = new FormData(formElement);
       const payload: Record<string, FormDataEntryValue | boolean> = Object.fromEntries(form.entries());
       fields.forEach((field) => {
         if (field.type === 'boolean' && !form.has(field.name)) payload[field.name] = false;

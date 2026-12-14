@@ -1,4 +1,5 @@
 import React, { FormEvent, useMemo, useState } from 'react';
+import { formDataToObject } from '../../lib/formData';
 
 type FieldType = 'text' | 'number' | 'date' | 'textarea' | 'checkbox';
 type WorkflowField = { name: string; label: string; type?: FieldType; required?: boolean; placeholder?: string };
@@ -24,8 +25,12 @@ const workflowDefinitions: Record<string, WorkflowDefinition[]> = {
 
 async function submitWorkflow(endpoint: string, tenantId: string, form: HTMLFormElement): Promise<string> {
   const values = new FormData(form);
-  const payload: Record<string, string | boolean> = {};
-  values.forEach((value, key) => { payload[key] = value.toString(); });
+  const normalized = formDataToObject(values);
+  const payload: Record<string, string | string[] | boolean> = {};
+  Object.entries(normalized).forEach(([key, value]) => {
+    const stringify = (item: string | File) => item instanceof File ? item.name : item;
+    payload[key] = Array.isArray(value) ? value.map(stringify) : stringify(value);
+  });
   form.querySelectorAll<HTMLInputElement>('input[type="checkbox"]').forEach((input) => { payload[input.name] = input.checked; });
   await fetch('/sanctum/csrf-cookie', { credentials: 'include' });
   const xsrf = decodeURIComponent(document.cookie.split('; ').find((cookie) => cookie.startsWith('XSRF-TOKEN='))?.split('=')[1] || '');
@@ -45,7 +50,7 @@ export function WorkflowActionPanel({ module, tenantId, readOnly, onComplete }: 
   const [busy, setBusy] = useState(''); const [error, setError] = useState(''); const [success, setSuccess] = useState('');
   if (!actions.length || readOnly) return null;
   async function submit(event: FormEvent<HTMLFormElement>, action: WorkflowDefinition) {
-    event.preventDefault(); const form = event.currentTarget; setBusy(action.key); setError(''); setSuccess('');
+    event.preventDefault(); const form = event.currentTarget; if (!(form instanceof HTMLFormElement)) return; setBusy(action.key); setError(''); setSuccess('');
     try { const message = await submitWorkflow(action.endpoint, tenantId, form); setSuccess(message); form.reset(); onComplete(); }
     catch (reason) { setError(reason instanceof Error ? reason.message : 'The workflow could not be completed.'); }
     finally { setBusy(''); }

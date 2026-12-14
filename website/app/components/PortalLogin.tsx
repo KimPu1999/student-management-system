@@ -56,8 +56,8 @@ export default function PortalLogin({ role, title, description }: { role: string
   }
 
   async function submit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault(); setBusy(true); setError(''); setMessage('');
-    const values = Object.fromEntries(new FormData(event.currentTarget));
+    event.preventDefault(); const form = event.currentTarget; if (!(form instanceof HTMLFormElement)) return; setBusy(true); setError(''); setMessage('');
+    const values = Object.fromEntries(new FormData(form));
     try {
       const body = await readJson(await apiFetch('/api/v1/auth/token', { method: 'POST', headers: { Accept: 'application/json', 'Content-Type': 'application/json' }, body: JSON.stringify({ ...values, device_name: `${role.toLowerCase()}-web` }) }));
       if (body.code === 'MFA_REQUIRED') { setChallengeId(String((body.data as JsonRecord).challenge_id)); setMessage('Enter the code from your authenticator to finish signing in.'); return; }
@@ -67,8 +67,8 @@ export default function PortalLogin({ role, title, description }: { role: string
   }
 
   async function verifyMfa(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault(); setBusy(true); setError(''); setMessage('');
-    const values = Object.fromEntries(new FormData(event.currentTarget));
+    event.preventDefault(); const form = event.currentTarget; if (!(form instanceof HTMLFormElement)) return; setBusy(true); setError(''); setMessage('');
+    const values = Object.fromEntries(new FormData(form));
     if (!values.code && !values.recovery_code) { setError('Enter an authenticator code or a recovery code.'); setBusy(false); return; }
     try {
       const body = await readJson(await apiFetch('/api/v1/auth/mfa/verify', { method: 'POST', headers: { Accept: 'application/json', 'Content-Type': 'application/json' }, body: JSON.stringify({ challenge_id: challengeId, code: values.code || undefined, recovery_code: values.recovery_code || undefined }) }));
@@ -99,11 +99,18 @@ export default function PortalLogin({ role, title, description }: { role: string
   }
 
   async function submitServiceRequest(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault(); if (!portal) return; setBusy(true); setError('');
+    event.preventDefault();
+    const form = event.currentTarget;
+    if (!(form instanceof HTMLFormElement) || !portal) return;
+    setBusy(true); setError('');
     try {
-      const values = Object.fromEntries(new FormData(event.currentTarget));
+      const values = {
+        service_type: (form.elements.namedItem('service_type') as HTMLInputElement)?.value || '',
+        subject: (form.elements.namedItem('subject') as HTMLInputElement)?.value || '',
+        description: (form.elements.namedItem('description') as HTMLTextAreaElement)?.value || '',
+      };
       const response = await fetch(apiBase + '/api/v1/portal/service-requests', { method: 'POST', headers: { Accept: 'application/json', 'Content-Type': 'application/json', Authorization: `Bearer ${portal.token}`, 'X-Tenant-Id': portal.tenantId }, body: JSON.stringify({ ...values, portal_type: role.toLowerCase() }) });
-      await readJson(response); event.currentTarget.reset(); await loadPortal(portal.token, portal.tenantId); setMessage('Your service request was submitted to the school workspace.');
+      await readJson(response); form.reset(); await loadPortal(portal.token, portal.tenantId); setMessage('Your service request was submitted to the school workspace.');
     } catch (reason) { setError(reason instanceof Error ? reason.message : 'Unable to submit the service request.'); } finally { setBusy(false); }
   }
 
