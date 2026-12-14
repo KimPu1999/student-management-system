@@ -73,4 +73,38 @@ class PublicController
         abort_if(!$query, 404, 'Public content type not found.');
         return response()->json(['success' => true, 'data' => ['type' => $type, 'items' => $query->limit(50)->get()]]);
     }
+
+    public function verifyCertificate(string $token): JsonResponse
+    {
+        abort_if(!preg_match('/^[A-Za-z0-9]{48}$/', $token), 404, 'Certificate not found.');
+        $certificate = DB::table('certificate_verification_tokens as verification')
+            ->join('certificates', 'certificates.id', '=', 'verification.certificate_id')
+            ->join('tenants', 'tenants.id', '=', 'verification.tenant_id')
+            ->leftJoin('certificate_types', 'certificate_types.id', '=', 'certificates.certificate_type_id')
+            ->where('verification.token_hash', hash('sha256', $token))
+            ->whereNull('verification.revoked_at')
+            ->where(function ($query): void {
+                $query->whereNull('verification.expires_at')->orWhere('verification.expires_at', '>', now());
+            })
+            ->first(['certificates.certificate_number', 'certificates.status', 'certificates.issued_at', 'certificate_types.name as certificate_type', 'tenants.name as school_name']);
+        abort_if(!$certificate, 404, 'Certificate not found or no longer valid.');
+        return response()->json(['success' => true, 'data' => ['certificate' => $certificate, 'verified' => true]]);
+    }
+
+    public function verifyAdmitCard(string $token): JsonResponse
+    {
+        abort_if(!preg_match('/^[A-Za-z0-9]{48}$/', $token), 404, 'Admit card not found.');
+        $card = DB::table('examination_verification_tokens as verification')
+            ->join('examination_admit_cards as cards', 'cards.id', '=', 'verification.admit_card_id')
+            ->join('examination_registrations as registrations', 'registrations.id', '=', 'cards.registration_id')
+            ->join('examinations', 'examinations.id', '=', 'registrations.examination_id')
+            ->join('examination_groups', 'examination_groups.id', '=', 'examinations.group_id')
+            ->join('tenants', 'tenants.id', '=', 'verification.tenant_id')
+            ->where('verification.token_hash', hash('sha256', $token))
+            ->where('verification.expires_at', '>', now())
+            ->where('cards.status', 'issued')
+            ->first(['cards.card_reference', 'cards.status', 'examinations.name as examination_name', 'examination_groups.name as examination_group', 'examination_groups.examination_starts_on as examination_starts_on', 'tenants.name as school_name']);
+        abort_if(!$card, 404, 'Admit card not found or no longer valid.');
+        return response()->json(['success' => true, 'data' => ['admit_card' => $card, 'verified' => true]]);
+    }
 }

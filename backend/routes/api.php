@@ -15,6 +15,8 @@ use App\Http\Middleware\AuthorizeTenantAction;
 Route::prefix('v1')->group(function (): void {
     Route::post('/auth/login', [AuthController::class, 'login'])->middleware('throttle:login');
     Route::post('/auth/token', [AuthController::class, 'token'])->middleware('throttle:login');
+    Route::post('/auth/register', [AuthController::class, 'register'])->middleware('throttle:login');
+    Route::post('/auth/registration-requests', [AuthController::class, 'registrationRequest'])->middleware('throttle:login');
     Route::post('/auth/forgot-password', [AuthController::class, 'forgotPassword'])->middleware('throttle:login');
     Route::post('/auth/reset-password', [AuthController::class, 'resetPassword'])->middleware('throttle:login');
     Route::middleware('auth:sanctum')->get('/auth/me', [AuthController::class, 'me']);
@@ -54,6 +56,8 @@ Route::prefix('v1')->group(function (): void {
     // controller instead of the admin module-permission middleware.
     Route::middleware(['auth:sanctum', ResolveTenant::class])->group(function (): void {
         Route::get('/portal/overview', [WorkflowController::class, 'portalOverview']);
+        Route::get('/portal/sync-status', [WorkflowController::class, 'portalSyncStatus']);
+        Route::get('/portal/resources/{resource}/export', [WorkflowController::class, 'exportPortalResource'])->where('resource', '[a-z-]+');
         Route::get('/portal/resources/{resource}', [WorkflowController::class, 'portalResource'])->where('resource', '[a-z-]+');
         Route::get('/portal/notifications', [WorkflowController::class, 'portalNotifications']);
         Route::post('/portal/notifications/{notification}/read', [WorkflowController::class, 'markNotificationRead']);
@@ -66,6 +70,8 @@ Route::prefix('v1')->group(function (): void {
         'message' => 'EDUCORE API is healthy.',
         'data' => ['service' => 'api', 'version' => 'v1'],
     ]));
+    Route::get('/public/certificates/verify/{token}', [PublicController::class, 'verifyCertificate'])->where('token', '[A-Za-z0-9]{48}');
+    Route::get('/public/admit-cards/verify/{token}', [PublicController::class, 'verifyAdmitCard'])->where('token', '[A-Za-z0-9]{48}');
 
     Route::get('/readiness', function () {
         try {
@@ -104,6 +110,7 @@ Route::prefix('v1')->group(function (): void {
     Route::post('/public/admissions/applications', [WorkflowController::class, 'submitAdmission'])->middleware('throttle:public-contact');
 
     Route::middleware(['auth:sanctum', ResolveTenant::class, AuthorizeTenantAction::class])->prefix('workflows')->group(function (): void {
+        Route::post('/invitations', [WorkflowController::class, 'inviteUser']);
         Route::post('/academic/setup', [WorkflowController::class, 'academicSetup']);
         Route::post('/enrollments', [WorkflowController::class, 'enroll']);
         Route::post('/guardians/link', [WorkflowController::class, 'linkGuardian']);
@@ -115,6 +122,8 @@ Route::prefix('v1')->group(function (): void {
         Route::post('/students/documents', [WorkflowController::class, 'addStudentDocument']);
         Route::post('/students/documents/review', [WorkflowController::class, 'reviewStudentDocument']);
         Route::post('/attendance', [WorkflowController::class, 'markAttendance']);
+        Route::post('/attendance/reports', [WorkflowController::class, 'generateAttendanceReport']);
+        Route::post('/finance/reports', [WorkflowController::class, 'generateFinanceReport']);
         Route::post('/attendance/corrections', [WorkflowController::class, 'requestAttendanceCorrection']);
         Route::post('/attendance/corrections/review', [WorkflowController::class, 'reviewAttendanceCorrection']);
         Route::post('/attendance/locks', [WorkflowController::class, 'lockAttendance']);

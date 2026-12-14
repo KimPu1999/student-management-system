@@ -31,5 +31,5 @@ export default function AdminLogin() {
     }
   }
 
-  return <main className="standalone-auth"><form onSubmit={submit}><p className="eyebrow">EDUCORE ADMINISTRATION</p><h1>Sign in</h1><p>Access the workspace assigned to your administrator account.</p><label>Email address<input name="email" type="email" required /></label><label>Password<input name="password" type="password" required /></label>{error && <div className="form-error">{error}</div>}<button className="button" disabled={busy}>{busy ? 'Signing in…' : 'Sign in'}</button><Link href="/forgot-password">Forgot password?</Link></form></main>;
+  return <main className="standalone-auth"><form onSubmit={submit}><p className="eyebrow">EDUCORE ADMINISTRATION</p><h1>Sign in</h1><p>Access the workspace assigned to your administrator account.</p><label>Email address<input name="email" type="email" required /></label><label>Password<input name="password" type="password" required /></label>{error && <div className="form-error">{error}</div>}<button className="button" disabled={busy}>{busy ? 'Signing in…' : 'Sign in'}</button><Link href="/forgot-password">Forgot password?</Link><Link href="/register">Accept an invitation</Link></form></main>;
 }

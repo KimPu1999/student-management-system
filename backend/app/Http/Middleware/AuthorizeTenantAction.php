@@ -88,6 +88,7 @@ class AuthorizeTenantAction
         $subroot = (string) ($segments[$workflowIndex + 2] ?? '');
 
         return match ($root) {
+            'invitations' => 'identity',
             'academic' => in_array($subroot, ['transcripts', 'certificates'], true) ? 'grading' : 'academics',
             'enrollments' => 'academics',
             'student-transfers', 'students' => 'students',

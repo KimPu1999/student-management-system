@@ -14,7 +14,7 @@ Phase 24 adds the additive unified portal presentation-layer contract over Phase
 
 ## Deferred
 
-Complete child-context switching, dashboard layout/preferences, exports, WebSocket/provider delivery, browser verification, screenshots, performance/security verification, and full portal client surfaces remain deferred; the implemented summary/resource reads cover linked student, teacher, and guardian identities.
+Complete child-context switching, dashboard layout/preferences, WebSocket/provider delivery, browser verification, screenshots, performance/security verification, and full portal client surfaces remain deferred; identity-scoped CSV exports are implemented alongside the summary/resource reads for linked student, teacher, and guardian identities.
 
 ## Decision
 

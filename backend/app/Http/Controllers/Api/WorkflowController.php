@@ -19,6 +19,52 @@ use Illuminate\Validation\Rule;
  */
 class WorkflowController
 {
+    public function inviteUser(Request $request): JsonResponse
+    {
+        $tenantId = $this->tenant($request);
+        $data = $request->validate([
+            'name' => ['required', 'string', 'max:160'],
+            'email' => ['required', 'email', 'max:190'],
+            'role_id' => ['required', 'uuid'],
+            'branch_id' => ['nullable', 'uuid'],
+            'expires_in_days' => ['sometimes', 'integer', 'min:1', 'max:30'],
+        ]);
+        $email = strtolower(trim($data['email']));
+        abort_if(DB::table('users')->where('email', $email)->exists(), 422, 'An account already exists for this email address.');
+
+        $role = null;
+        if (!empty($data['role_id'])) {
+            $role = DB::table('roles')->where('id', $data['role_id'])->where('tenant_id', $tenantId)->where('status', 'active')->first();
+            abort_unless($role, 422, 'The selected role is not active in this workspace.');
+            abort_if((bool) ($role->protected ?? false) || in_array($role->slug, ['super-administrator', 'super_admin', 'owner'], true), 422, 'Protected administrator roles cannot be assigned through invitations.');
+        }
+        if (!empty($data['branch_id'])) $this->tenantRecord('branches', $data['branch_id'], $tenantId);
+
+        $rawToken = bin2hex(random_bytes(32));
+        $expiresAt = now()->addDays((int) ($data['expires_in_days'] ?? 7));
+        $invitationId = (string) Str::uuid();
+        DB::table('user_invitations')->insert([
+            'id' => $invitationId,
+            'tenant_id' => $tenantId,
+            'branch_id' => $data['branch_id'] ?? null,
+            'role_id' => $role?->id,
+            'email' => $email,
+            'name' => $data['name'],
+            'token_hash' => hash('sha256', $rawToken),
+            'status' => 'pending',
+            'expires_at' => $expiresAt,
+            'created_by' => $request->user()->getAuthIdentifier(),
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+
+        return response()->json([
+            'success' => true,
+            'message' => 'Invitation created. Deliver the token through a trusted channel.',
+            'data' => ['invitation_id' => $invitationId, 'email' => $email, 'expires_at' => $expiresAt, 'invitation_token' => $rawToken],
+        ], 201);
+    }
+
     public function academicSetup(Request $request): JsonResponse
     {
         $tenantId = $this->tenant($request);
@@ -410,6 +456,34 @@ class WorkflowController
         });
 
         return response()->json(['success' => true, 'message' => 'Attendance recorded.', 'data' => ['record' => $record]], 201);
+    }
+
+    public function generateAttendanceReport(Request $request): JsonResponse
+    {
+        $tenantId = $this->tenant($request);
+        $data = $request->validate([
+            'report_type' => ['required', Rule::in(['daily_summary', 'period_summary', 'student_summary'])],
+            'from_date' => ['required', 'date'],
+            'to_date' => ['required', 'date', 'after_or_equal:from_date'],
+            'branch_id' => ['nullable', 'uuid'],
+            'student_id' => ['nullable', 'uuid'],
+        ]);
+        if (!empty($data['branch_id'])) $this->tenantRecord('branches', $data['branch_id'], $tenantId);
+        if (!empty($data['student_id'])) $this->tenantRecord('students', $data['student_id'], $tenantId);
+        $query = DB::table('student_attendance_records as records')
+            ->join('attendance_sessions as sessions', function ($join): void {
+                $join->on('sessions.id', '=', 'records.session_id')->on('sessions.tenant_id', '=', 'records.tenant_id');
+            })
+            ->where('records.tenant_id', $tenantId)
+            ->whereBetween('records.service_date', [$data['from_date'], $data['to_date']]);
+        if (!empty($data['branch_id'])) $query->where('sessions.branch_id', $data['branch_id']);
+        if (!empty($data['student_id'])) $query->where('records.student_id', $data['student_id']);
+        $records = $query->get(['records.student_id', 'records.service_date', 'records.status', 'records.attendance_credit', 'sessions.branch_id']);
+        $statusTotals = $records->groupBy('status')->map(fn ($items): int => $items->count())->sortKeys()->all();
+        $summary = ['total_records' => $records->count(), 'status_totals' => $statusTotals, 'attendance_rate' => $records->count() > 0 ? round(($records->whereIn('status', ['present', 'late', 'excused'])->count() / $records->count()) * 100, 2) : 0.0];
+        $filters = ['from_date' => $data['from_date'], 'to_date' => $data['to_date'], 'branch_id' => $data['branch_id'] ?? null, 'student_id' => $data['student_id'] ?? null];
+        $jobId = $this->insert('attendance_report_jobs', ['tenant_id' => $tenantId, 'requested_by' => $request->user()->getAuthIdentifier(), 'report_type' => $data['report_type'], 'filters' => json_encode($filters, JSON_THROW_ON_ERROR), 'status' => 'completed', 'storage_path' => null, 'expires_at' => now()->addDays(7)]);
+        return response()->json(['success' => true, 'message' => 'Attendance report generated.', 'data' => ['job' => DB::table('attendance_report_jobs')->where('id', $jobId)->first(), 'summary' => $summary, 'rows' => $records]], 201);
     }
 
     public function requestAttendanceCorrection(Request $request): JsonResponse
@@ -1318,6 +1392,28 @@ class WorkflowController
         });
         $journal = DB::table('journal_entries')->where('tenant_id', $tenantId)->where('source_type', 'payment')->where('source_id', $payment->id)->first();
         return response()->json(['success' => true, 'message' => 'Payment confirmed and allocated.', 'data' => ['payment' => $payment, 'journal' => $journal]], 201);
+    }
+
+    public function generateFinanceReport(Request $request): JsonResponse
+    {
+        $tenantId = $this->tenant($request);
+        $data = $request->validate([
+            'report_type' => ['required', Rule::in(['revenue_summary', 'receivables_summary', 'cash_summary'])],
+            'from_date' => ['required', 'date'],
+            'to_date' => ['required', 'date', 'after_or_equal:from_date'],
+            'branch_id' => ['nullable', 'uuid'],
+        ]);
+        if (!empty($data['branch_id'])) $this->tenantRecord('branches', $data['branch_id'], $tenantId);
+        $invoiceQuery = DB::table('invoices')->where('tenant_id', $tenantId)->whereBetween('issued_at', [$data['from_date'], $data['to_date'] . ' 23:59:59']);
+        if (!empty($data['branch_id'])) $invoiceQuery->where('branch_id', $data['branch_id']);
+        $invoices = $invoiceQuery->get(['id', 'total', 'balance', 'status', 'currency']);
+        $paymentQuery = DB::table('payments')->where('payments.tenant_id', $tenantId)->where('payments.status', 'confirmed')->whereBetween('payments.confirmed_at', [$data['from_date'], $data['to_date'] . ' 23:59:59']);
+        if (!empty($data['branch_id'])) $paymentQuery->join('billing_accounts', function ($join) use ($data): void { $join->on('billing_accounts.id', '=', 'payments.billing_account_id')->on('billing_accounts.tenant_id', '=', 'payments.tenant_id')->where('billing_accounts.branch_id', $data['branch_id']); });
+        $payments = $paymentQuery->get(['payments.amount', 'payments.currency']);
+        $summary = ['invoice_count' => $invoices->count(), 'invoice_total' => round((float) $invoices->sum('total'), 4), 'outstanding_balance' => round((float) $invoices->sum('balance'), 4), 'confirmed_payment_count' => $payments->count(), 'confirmed_payment_total' => round((float) $payments->sum('amount'), 4)];
+        $filters = ['from_date' => $data['from_date'], 'to_date' => $data['to_date'], 'branch_id' => $data['branch_id'] ?? null];
+        $jobId = $this->insert('finance_report_jobs', ['tenant_id' => $tenantId, 'requested_by' => $request->user()->getAuthIdentifier(), 'report_type' => $data['report_type'], 'filters' => json_encode($filters, JSON_THROW_ON_ERROR), 'storage_key' => null, 'status' => 'completed', 'expires_at' => now()->addDays(7)]);
+        return response()->json(['success' => true, 'message' => 'Finance report generated.', 'data' => ['job' => DB::table('finance_report_jobs')->where('id', $jobId)->first(), 'summary' => $summary]], 201);
     }
 
     public function requestStudentTransfer(Request $request): JsonResponse
@@ -3977,6 +4073,23 @@ class WorkflowController
         return response()->json(['success' => true, 'data' => ['portal_type' => $data['portal_type'], 'access_event_id' => $eventId, 'service_requests' => $requests, 'identity' => $identity['public'], 'summary' => $this->portalSummary($tenantId, $data['portal_type'], $identity), 'module_links' => match ($data['portal_type']) { 'student' => ['student-attendance', 'timetable', 'results', 'courses', 'assignments', 'outstanding-balances', 'notifications'], 'teacher' => ['teacher-attendance', 'timetable', 'assignments', 'courses', 'notifications'], default => ['student-attendance', 'results', 'outstanding-balances', 'notifications'] }]]);
     }
 
+    public function portalSyncStatus(Request $request): JsonResponse
+    {
+        $tenantId = $this->tenant($request);
+        $data = $request->validate(['portal_type' => ['required', Rule::in(['student', 'teacher', 'guardian'])]]);
+        $userId = (string) $request->user()->getAuthIdentifier();
+        $this->ensurePortalRole($request, $data['portal_type']);
+        $identity = $this->portalIdentity($tenantId, $userId, $data['portal_type']);
+        $accesses = DB::table('portal_access_events')->where('tenant_id', $tenantId)->where('user_id', $userId)->orderByDesc('accessed_at')->limit(10)->get(['portal_type', 'accessed_at', 'branch_id']);
+        $devices = collect();
+        $syncEvents = collect();
+        if ($identity['student_ids'] !== [] && Schema::hasTable('lms_offline_devices')) {
+            $devices = DB::table('lms_offline_devices')->where('tenant_id', $tenantId)->whereIn('student_id', $identity['student_ids'])->orderByDesc('last_seen_at')->limit(10)->get(['id', 'student_id', 'last_seen_at', 'revoked_at']);
+            if ($devices->isNotEmpty() && Schema::hasTable('lms_sync_events')) $syncEvents = DB::table('lms_sync_events')->where('tenant_id', $tenantId)->whereIn('device_id', $devices->pluck('id')->all())->orderByDesc('received_at')->limit(20)->get(['device_id', 'client_event_id', 'event_type', 'status', 'received_at']);
+        }
+        return response()->json(['success' => true, 'data' => ['portal_type' => $data['portal_type'], 'server_time' => now()->toIso8601String(), 'last_portal_access' => $accesses->first(), 'recent_accesses' => $accesses, 'offline_devices' => $devices, 'sync_events' => $syncEvents]]);
+    }
+
     public function linkPortalAccount(Request $request): JsonResponse
     {
         $tenantId = $this->tenant($request);
@@ -4012,24 +4125,39 @@ class WorkflowController
     {
         $tenantId = $this->tenant($request);
         $data = $request->validate(['portal_type' => ['required', Rule::in(['student', 'teacher', 'guardian'])]]);
-        abort_if(!in_array($resource, ['student-attendance', 'teacher-attendance', 'timetable', 'results', 'courses', 'assignments', 'outstanding-balances', 'notifications'], true), 404, 'Portal resource not found.');
+        $this->assertPortalResource($resource);
         $this->ensurePortalRole($request, $data['portal_type']);
         $identity = $this->portalIdentity($tenantId, (string) $request->user()->getAuthIdentifier(), $data['portal_type']);
         if (!$identity['linked']) return response()->json(['success' => true, 'data' => ['resource' => $resource, 'linked' => false, 'records' => []]]);
 
-        $studentIds = $this->portalStudentIdsForResource($identity, $data['portal_type'], $resource);
-        $records = match ($resource) {
-            'student-attendance' => $studentIds === [] ? collect() : DB::table('student_attendance_records')->where('tenant_id', $tenantId)->whereIn('student_id', $studentIds)->orderByDesc('service_date')->limit(50)->get(),
-            'teacher-attendance' => empty($identity['employee_id']) ? collect() : DB::table('employee_attendance_records')->where('tenant_id', $tenantId)->where('employee_id', $identity['employee_id'])->orderByDesc('service_date')->limit(50)->get(),
-            'results' => $studentIds === [] ? collect() : DB::table('result_publication_items as items')->join('student_academic_results as results', 'results.id', '=', 'items.result_id')->join('student_result_versions as versions', 'versions.id', '=', 'items.result_version_id')->where('items.tenant_id', $tenantId)->whereIn('results.student_id', $studentIds)->select('results.student_id', 'results.academic_year_id', 'versions.gpa', 'versions.earned_credits', 'versions.status')->orderByDesc('versions.created_at')->limit(50)->get(),
-            'courses' => $studentIds === [] ? collect() : DB::table('lms_course_enrollments as enrollments')->join('lms_courses as courses', 'courses.id', '=', 'enrollments.course_id')->leftJoin('lms_course_progress as progress', 'progress.enrollment_id', '=', 'enrollments.id')->where('enrollments.tenant_id', $tenantId)->whereIn('enrollments.student_id', $studentIds)->select('enrollments.student_id', 'courses.id', 'courses.code', 'courses.title_en', 'enrollments.status as enrollment_status', 'progress.progress_percent')->orderBy('courses.title_en')->limit(50)->get(),
-            'assignments' => $studentIds === [] ? collect() : DB::table('assignment_recipients as recipients')->join('assignments', 'assignments.id', '=', 'recipients.assignment_id')->where('recipients.tenant_id', $tenantId)->whereIn('recipients.student_id', $studentIds)->select('recipients.student_id', 'assignments.id', 'assignments.code', 'assignments.assignment_type', 'assignments.status', 'recipients.status as recipient_status')->orderByDesc('assignments.id')->limit(50)->get(),
-            'outstanding-balances' => $studentIds === [] ? collect() : DB::table('invoices')->join('billing_accounts', 'billing_accounts.id', '=', 'invoices.billing_account_id')->where('invoices.tenant_id', $tenantId)->whereIn('billing_accounts.student_id', $studentIds)->where('invoices.balance', '>', 0)->select('billing_accounts.student_id', 'invoices.invoice_number', 'invoices.currency', 'invoices.total', 'invoices.balance', 'invoices.status', 'invoices.due_at')->orderByDesc('invoices.issued_at')->limit(50)->get(),
-            'timetable' => $this->portalTimetableRecords($tenantId, $identity),
-            'notifications' => $this->portalNotificationRecords($tenantId, (string) $request->user()->getAuthIdentifier()),
-            default => collect(),
-        };
+        $records = $this->portalResourceRecords($tenantId, $identity, $data['portal_type'], $resource, (string) $request->user()->getAuthIdentifier());
         return response()->json(['success' => true, 'data' => ['resource' => $resource, 'linked' => true, 'records' => $records]]);
+    }
+
+    public function exportPortalResource(Request $request, string $resource)
+    {
+        $tenantId = $this->tenant($request);
+        $data = $request->validate(['portal_type' => ['required', Rule::in(['student', 'teacher', 'guardian'])]]);
+        $this->assertPortalResource($resource);
+        $this->ensurePortalRole($request, $data['portal_type']);
+        $identity = $this->portalIdentity($tenantId, (string) $request->user()->getAuthIdentifier(), $data['portal_type']);
+        abort_unless($identity['linked'], 403, 'This portal account is not linked to a school record.');
+        $records = $this->portalResourceRecords($tenantId, $identity, $data['portal_type'], $resource, (string) $request->user()->getAuthIdentifier());
+
+        return response()->streamDownload(function () use ($records): void {
+            $handle = fopen('php://output', 'wb');
+            if ($records->isEmpty()) {
+                fputcsv($handle, ['message']);
+                fputcsv($handle, ['No records available']);
+            } else {
+                $first = (array) $records->first();
+                fputcsv($handle, array_keys($first));
+                foreach ($records as $record) {
+                    fputcsv($handle, array_map(static fn ($value) => is_scalar($value) || $value === null ? $value : json_encode($value, JSON_UNESCAPED_UNICODE), (array) $record));
+                }
+            }
+            fclose($handle);
+        }, 'educore-' . $resource . '.csv', ['Content-Type' => 'text/csv; charset=UTF-8']);
     }
 
     public function createPortalServiceRequest(Request $request): JsonResponse
@@ -4039,6 +4167,27 @@ class WorkflowController
         $this->ensurePortalRole($request, $data['portal_type']);
         $id = $this->insert('portal_service_requests', ['tenant_id' => $tenantId, 'requester_id' => $request->user()->getAuthIdentifier(), 'portal_type' => $data['portal_type'], 'service_type' => $data['service_type'], 'subject' => $data['subject'], 'description' => $data['description'], 'status' => 'submitted']);
         return response()->json(['success' => true, 'message' => 'Service request submitted.', 'data' => ['request' => DB::table('portal_service_requests')->where('id', $id)->first()]], 201);
+    }
+
+    private function assertPortalResource(string $resource): void
+    {
+        abort_if(!in_array($resource, ['student-attendance', 'teacher-attendance', 'timetable', 'results', 'courses', 'assignments', 'outstanding-balances', 'notifications'], true), 404, 'Portal resource not found.');
+    }
+
+    private function portalResourceRecords(string $tenantId, array $identity, string $portalType, string $resource, string $userId)
+    {
+        $studentIds = $this->portalStudentIdsForResource($identity, $portalType, $resource);
+        return match ($resource) {
+            'student-attendance' => $studentIds === [] ? collect() : DB::table('student_attendance_records')->where('tenant_id', $tenantId)->whereIn('student_id', $studentIds)->orderByDesc('service_date')->limit(50)->get(),
+            'teacher-attendance' => empty($identity['employee_id']) ? collect() : DB::table('employee_attendance_records')->where('tenant_id', $tenantId)->where('employee_id', $identity['employee_id'])->orderByDesc('service_date')->limit(50)->get(),
+            'results' => $studentIds === [] ? collect() : DB::table('result_publication_items as items')->join('student_academic_results as results', 'results.id', '=', 'items.result_id')->join('student_result_versions as versions', 'versions.id', '=', 'items.result_version_id')->where('items.tenant_id', $tenantId)->whereIn('results.student_id', $studentIds)->select('results.student_id', 'results.academic_year_id', 'versions.gpa', 'versions.earned_credits', 'versions.status')->orderByDesc('versions.created_at')->limit(50)->get(),
+            'courses' => $studentIds === [] ? collect() : DB::table('lms_course_enrollments as enrollments')->join('lms_courses as courses', 'courses.id', '=', 'enrollments.course_id')->leftJoin('lms_course_progress as progress', 'progress.enrollment_id', '=', 'enrollments.id')->where('enrollments.tenant_id', $tenantId)->whereIn('enrollments.student_id', $studentIds)->select('enrollments.student_id', 'courses.id', 'courses.code', 'courses.title_en', 'enrollments.status as enrollment_status', 'progress.progress_percent')->orderBy('courses.title_en')->limit(50)->get(),
+            'assignments' => $studentIds === [] ? collect() : DB::table('assignment_recipients as recipients')->join('assignments', 'assignments.id', '=', 'recipients.assignment_id')->where('recipients.tenant_id', $tenantId)->whereIn('recipients.student_id', $studentIds)->select('recipients.student_id', 'assignments.id', 'assignments.code', 'assignments.assignment_type', 'assignments.status', 'recipients.status as recipient_status')->orderByDesc('assignments.id')->limit(50)->get(),
+            'outstanding-balances' => $studentIds === [] ? collect() : DB::table('invoices')->join('billing_accounts', 'billing_accounts.id', '=', 'invoices.billing_account_id')->where('invoices.tenant_id', $tenantId)->whereIn('billing_accounts.student_id', $studentIds)->where('invoices.balance', '>', 0)->select('billing_accounts.student_id', 'invoices.invoice_number', 'invoices.currency', 'invoices.total', 'invoices.balance', 'invoices.status', 'invoices.due_at')->orderByDesc('invoices.issued_at')->limit(50)->get(),
+            'timetable' => $this->portalTimetableRecords($tenantId, $identity),
+            'notifications' => $this->portalNotificationRecords($tenantId, $userId),
+            default => collect(),
+        };
     }
 
     private function portalIdentity(string $tenantId, string $userId, string $portalType): array

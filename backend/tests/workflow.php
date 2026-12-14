@@ -26,13 +26,17 @@ $kernel = $app->make(\Illuminate\Contracts\Http\Kernel::class);
 $tenant = (string) getenv('EDUCORE_ACCEPTANCE_TENANT');
 $branch = (string) getenv('EDUCORE_ACCEPTANCE_BRANCH');
 $suffix = strtoupper(substr(bin2hex(random_bytes(6)), 0, 10));
+$acceptanceIp = '198.51.100.' . ((hexdec(substr($suffix, 0, 2)) % 200) + 1);
 
 function callApi($kernel, string $path, string $method, array $payload = [], array $headers = []): array
 {
-    global $app;
+    global $app, $acceptanceIp;
     if ($app->bound('auth')) $app->make('auth')->forgetGuards();
     $server = [
         'HTTP_ACCEPT' => 'application/json',
+        // Keep repeated local runs isolated from the public-contact throttle
+        // while preserving the production rate limiter itself.
+        'REMOTE_ADDR' => $acceptanceIp,
         // Request::create receives the payload as request parameters in this
         // in-process test; form encoding keeps Laravel's input bag populated.
         'CONTENT_TYPE' => 'application/x-www-form-urlencoded',
@@ -40,7 +44,8 @@ function callApi($kernel, string $path, string $method, array $payload = [], arr
     foreach ($headers as $key => $value) $server['HTTP_' . strtoupper(str_replace('-', '_', $key))] = $value;
     $request = \Illuminate\Http\Request::create('http://localhost' . $path, $method, $payload, [], [], $server);
     $response = $kernel->handle($request);
-    $body = json_decode($response->getContent(), true) ?: [];
+    $content = $response->getContent();
+    $body = is_string($content) ? (json_decode($content, true) ?: []) : [];
     $kernel->terminate($request, $response);
     return [$response->getStatusCode(), $body];
 }
@@ -73,6 +78,49 @@ if (!$teacherRole) {
     $teacherRoleId = (string) \Illuminate\Support\Str::uuid();
     \Illuminate\Support\Facades\DB::table('roles')->insert(['id' => $teacherRoleId, 'tenant_id' => $tenant, 'name' => 'Teacher', 'slug' => 'teacher', 'scope_type' => 'tenant', 'status' => 'active', 'created_by' => $me['data']['user']['id']]);
     $teacherRole = \Illuminate\Support\Facades\DB::table('roles')->where('id', $teacherRoleId)->first();
+}
+$invitedEmail = strtolower('invited-registration-' . $suffix . '@example.com');
+$invitation = expect(callApi($kernel, '/api/v1/workflows/invitations', 'POST', [
+    'name' => 'Acceptance Invited Teacher',
+    'email' => $invitedEmail,
+    'role_id' => $teacherRole->id,
+], $headers), [201], 'tenant user invitation creation');
+$invitationToken = $invitation['data']['invitation_token'] ?? '';
+if (!preg_match('/^[a-f0-9]{64}$/', $invitationToken)) exit("FAIL invitation token was not a 64-character opaque token.\n");
+$registered = expect(callApi($kernel, '/api/v1/auth/register', 'POST', [
+    'name' => 'Acceptance Invited Teacher',
+    'email' => $invitedEmail,
+    'password' => 'Invited-Registration-2026!',
+    'password_confirmation' => 'Invited-Registration-2026!',
+    'invitation_token' => $invitationToken,
+]), [201], 'invited user registration');
+$registeredUserId = (string) ($registered['data']['user']['id'] ?? '');
+if ($registeredUserId === '' || !\Illuminate\Support\Facades\DB::table('tenant_memberships')->where('tenant_id', $tenant)->where('user_id', $registeredUserId)->where('status', 'active')->exists() || !\Illuminate\Support\Facades\DB::table('user_role_assignments')->where('tenant_id', $tenant)->where('user_id', $registeredUserId)->where('role_id', $teacherRole->id)->where('status', 'active')->exists()) {
+    exit("FAIL invited registration did not persist tenant membership and role assignment.\n");
+}
+expect(callApi($kernel, '/api/v1/auth/token', 'POST', ['email' => $invitedEmail, 'password' => 'Invited-Registration-2026!', 'device_name' => 'invitation-gate-test']), [403], 'unverified invited login denial');
+expect(callApi($kernel, '/api/v1/auth/register', 'POST', [
+    'name' => 'Replay Attempt',
+    'email' => strtolower('replay-' . $suffix . '@example.com'),
+    'password' => 'Invited-Registration-2026!',
+    'password_confirmation' => 'Invited-Registration-2026!',
+    'invitation_token' => $invitationToken,
+]), [422], 'one-time invitation replay denial');
+$selfRegistrationEmail = strtolower('workspace-request-' . $suffix . '@example.com');
+expect(callApi($kernel, '/api/v1/auth/registration-requests', 'POST', [
+    'full_name' => 'Acceptance Workspace Request',
+    'email' => $selfRegistrationEmail,
+    'password' => 'Workspace-Request-2026!',
+    'password_confirmation' => 'Workspace-Request-2026!',
+    'organization_name' => 'Acceptance Requested School',
+    'country' => 'Myanmar',
+    'contact_number' => '+959000000000',
+    'terms_accepted' => '1',
+    'privacy_acknowledged' => '1',
+]), [202], 'self-registration request');
+$selfRequest = \Illuminate\Support\Facades\DB::table('registration_requests')->where('email', $selfRegistrationEmail)->latest('created_at')->first();
+if (!$selfRequest || $selfRequest->status !== 'pending_email_verification' || !\Illuminate\Support\Facades\Hash::check('Workspace-Request-2026!', $selfRequest->password_hash) || \Illuminate\Support\Facades\DB::table('users')->where('email', $selfRegistrationEmail)->exists()) {
+    exit("FAIL self-registration request did not remain pending with a hashed password and no user access.\n");
 }
 \Illuminate\Support\Facades\DB::table('users')->insert(['id' => $portalUserId, 'name' => 'Acceptance Teacher Portal', 'email' => $portalEmail, 'password' => \Illuminate\Support\Facades\Hash::make('Portal-Only-2026!'), 'email_verified_at' => now(), 'status' => 'active', 'created_at' => now(), 'updated_at' => now()]);
 \Illuminate\Support\Facades\DB::table('tenant_memberships')->insert(['id' => (string) \Illuminate\Support\Str::uuid(), 'tenant_id' => $tenant, 'user_id' => $portalUserId, 'status' => 'active', 'created_at' => now(), 'updated_at' => now()]);
@@ -133,6 +181,8 @@ expect(callApi($kernel, '/api/v1/workflows/attendance', 'POST', [], $viewOnlyHea
 expect(callApi($kernel, '/api/v1/students', 'GET', [], $viewOnlyHeaders), [403], 'view-only student route denial');
 expect(callApi($kernel, '/api/v1/communication/messages', 'POST', [], $viewOnlyHeaders), [403], 'view-only communication route denial');
 expect(callApi($kernel, '/api/v1/analytics/executive', 'GET', [], $viewOnlyHeaders), [403], 'view-only analytics route denial');
+$viewOnlyDashboard = expect(callApi($kernel, '/api/v1/dashboard/overview', 'GET', [], $viewOnlyHeaders), [200], 'view-only dashboard read');
+if (count($viewOnlyDashboard['data']['quick_actions'] ?? []) !== 0) exit("FAIL view-only dashboard exposed write quick actions.\n");
 $analyticsUserId = (string) \Illuminate\Support\Str::uuid();
 $analyticsRoleId = (string) \Illuminate\Support\Str::uuid();
 $analyticsEmail = strtolower('analytics-only-' . $suffix . '@example.com');
@@ -182,6 +232,13 @@ $branchRecord = expect(callApi($kernel, '/api/v1/modules/branches', 'POST', [
     'status' => 'active',
 ], $headers), [201], 'branch creation');
 $branch = $branchRecord['data']['record']['id'] ?? $branch;
+$secondaryBranchRecord = expect(callApi($kernel, '/api/v1/modules/branches', 'POST', [
+    'code' => 'SECONDARY-' . $suffix,
+    'name' => 'Secondary Branch ' . $suffix,
+    'status' => 'active',
+], $headers), [201], 'secondary branch creation');
+$secondaryBranch = $secondaryBranchRecord['data']['record']['id'] ?? '';
+if ($secondaryBranch === '') exit("FAIL secondary branch creation did not return an id.\n");
 
 $employee = expect(callApi($kernel, '/api/v1/modules/employees', 'POST', [
     'employee_identifier' => 'AUTO-EMP-' . $suffix,
@@ -197,8 +254,10 @@ expect(callApi($kernel, '/api/v1/workflows/portal/account-links', 'POST', [
     'employee_id' => $employeeId,
 ], $headers), [201], 'teacher portal account link');
 expect(callApi($kernel, '/api/v1/portal/overview', 'GET', ['portal_type' => 'teacher'], $portalHeaders), [200], 'linked teacher portal overview');
+expect(callApi($kernel, '/api/v1/portal/sync-status', 'GET', ['portal_type' => 'teacher'], $portalHeaders), [200], 'linked teacher portal sync status');
 expect(callApi($kernel, '/api/v1/portal/resources/notifications', 'GET', ['portal_type' => 'teacher'], $portalHeaders), [200], 'linked teacher portal notifications');
 expect(callApi($kernel, '/api/v1/portal/resources/teacher-attendance', 'GET', ['portal_type' => 'teacher'], $portalHeaders), [200], 'linked teacher portal attendance');
+expect(callApi($kernel, '/api/v1/portal/resources/teacher-attendance/export', 'GET', ['portal_type' => 'teacher'], $portalHeaders), [200], 'linked teacher portal attendance export');
 $guardian = expect(callApi($kernel, '/api/v1/modules/guardians', 'POST', [
     'full_name' => 'Acceptance Guardian ' . $suffix,
     'relationship_label' => 'parent',
@@ -218,6 +277,12 @@ $studentId = $student['data']['student']['id'];
 $branchHeaders = [...$headers, 'X-Branch-Id' => $branch];
 $branchScopedStudents = expect(callApi($kernel, '/api/v1/modules/students', 'GET', [], $branchHeaders), [200], 'branch-scoped module read');
 if (!in_array($studentId, array_map(static fn (array $row): string => (string) ($row['id'] ?? ''), $branchScopedStudents['data']['rows']['data'] ?? []), true)) exit("FAIL branch-scoped module read omitted the selected branch student.\n");
+expect(callApi($kernel, '/api/v1/modules/students', 'POST', [
+    'branch_id' => $secondaryBranch,
+    'student_identifier' => 'CONFLICTING-BRANCH-' . $suffix,
+    'full_name' => 'Conflicting Branch Student ' . $suffix,
+    'status' => 'active',
+], $branchHeaders), [422], 'generic module branch write conflict denial');
 expect(callApi($kernel, '/api/v1/modules/students', 'GET', [], [...$headers, 'X-Branch-Id' => (string) str()->uuid()]), [403], 'invalid branch context denial');
 $peerStudent = expect(callApi($kernel, '/api/v1/students', 'POST', [
     'branch_id' => $branch,
@@ -816,6 +881,13 @@ expect(callApi($kernel, '/api/v1/workflows/attendance', 'POST', [
     'section_id' => $ids['section_id'],
     'subject_id' => $ids['subject_id'],
 ], $headers), [201], 'attendance recording');
+$attendanceReport = expect(callApi($kernel, '/api/v1/workflows/attendance/reports', 'POST', [
+    'report_type' => 'period_summary',
+    'from_date' => date('Y-m-d', strtotime('-1 day')),
+    'to_date' => date('Y-m-d'),
+    'branch_id' => $branch,
+], $headers), [201], 'attendance report generation');
+if (($attendanceReport['data']['job']['status'] ?? '') !== 'completed' || !array_key_exists('attendance_rate', $attendanceReport['data']['summary'] ?? [])) exit("FAIL attendance report did not persist a completed summary.\n");
 $exam = expect(callApi($kernel, '/api/v1/workflows/examinations', 'POST', [
     'branch_id' => $branch,
     'academic_year_id' => $ids['year_id'],
@@ -884,10 +956,12 @@ expect(callApi($kernel, '/api/v1/workflows/examinations/evaluations/moderate', '
     'decision' => 'approved',
     'reason' => 'Acceptance examination moderation approved',
 ], $headers), [201], 'examination evaluation moderation');
-expect(callApi($kernel, '/api/v1/workflows/examinations/admit-cards', 'POST', [
+$admitCard = expect(callApi($kernel, '/api/v1/workflows/examinations/admit-cards', 'POST', [
     'registration_id' => $exam['data']['registration_id'],
     'card_reference' => 'AUTO-CARD-' . $suffix,
 ], $headers), [201], 'examination admit card issuance');
+$admitCardVerification = expect(callApi($kernel, '/api/v1/public/admit-cards/verify/' . $admitCard['data']['verification_token'], 'GET', [], []), [200], 'public admit-card verification');
+if (($admitCardVerification['data']['verified'] ?? false) !== true || ($admitCardVerification['data']['admit_card']['card_reference'] ?? '') === '' || array_key_exists('student_id', $admitCardVerification['data']['admit_card'] ?? [])) exit("FAIL public admit-card verification exposed an invalid or private payload.\n");
 expect(callApi($kernel, '/api/v1/workflows/examinations/incidents', 'POST', [
     'session_id' => $examSession['data']['session_id'],
     'registration_id' => $exam['data']['registration_id'],
@@ -977,6 +1051,8 @@ $certificate = expect(callApi($kernel, '/api/v1/workflows/academic/certificates/
     'award' => 'Acceptance Award',
 ], $headers), [201], 'certificate issuance');
 if (($certificate['data']['verification_token'] ?? '') === '') exit("FAIL certificate issuance did not return a one-time verification token.\n");
+$certificateVerification = expect(callApi($kernel, '/api/v1/public/certificates/verify/' . $certificate['data']['verification_token'], 'GET', [], []), [200], 'public certificate verification');
+if (($certificateVerification['data']['verified'] ?? false) !== true || ($certificateVerification['data']['certificate']['certificate_number'] ?? '') === '' || array_key_exists('student_id', $certificateVerification['data']['certificate'] ?? [])) exit("FAIL public certificate verification exposed an invalid or private certificate payload.\n");
 $course = expect(callApi($kernel, '/api/v1/workflows/lms/courses', 'POST', [
     'branch_id' => $branch,
     'code' => 'AUTO-COURSE-' . $suffix,
@@ -1216,6 +1292,13 @@ $accountingReport = expect(callApi($kernel, '/api/v1/workflows/accounting/report
     'to_date' => date('Y-m-t'),
 ], $headers), [201], 'accounting report workflow');
 if (($accountingReport['data']['job']['status'] ?? null) !== 'completed' || ($accountingReport['data']['totals']['balanced'] ?? false) !== true) exit("FAIL accounting report was not generated from a balanced ledger.\n");
+$financeReport = expect(callApi($kernel, '/api/v1/workflows/finance/reports', 'POST', [
+    'report_type' => 'cash_summary',
+    'from_date' => date('Y-m-01'),
+    'to_date' => date('Y-m-t'),
+    'branch_id' => $branch,
+], $headers), [201], 'finance report generation');
+if (($financeReport['data']['job']['status'] ?? null) !== 'completed' || !array_key_exists('confirmed_payment_total', $financeReport['data']['summary'] ?? [])) exit("FAIL finance report did not persist a completed summary.\n");
 $accountingReconciliation = expect(callApi($kernel, '/api/v1/workflows/accounting/reconciliation', 'POST', [
     'currency' => 'MMK',
 ], $headers), [201], 'accounting reconciliation workflow');
@@ -1259,9 +1342,10 @@ expect(callApi($kernel, '/api/v1/workflows/accounting/periods/close', 'POST', [
     'reason' => 'Acceptance period close',
 ], $headers), [201], 'accounting period close workflow');
 $dashboard = expect(callApi($kernel, '/api/v1/dashboard/overview', 'GET', [], $headers), [200], 'dashboard aggregates');
-foreach (['attendance_rate', 'academic_performance', 'notifications', 'calendar', 'enrollment_trend', 'finance_trend'] as $metric) {
+foreach (['attendance_rate', 'academic_performance', 'notifications', 'calendar', 'enrollment_trend', 'finance_trend', 'quick_actions'] as $metric) {
     if (!array_key_exists($metric, $dashboard['data'] ?? [])) exit("FAIL dashboard aggregates missing {$metric}.\n");
 }
+if (count($dashboard['data']['quick_actions'] ?? []) < 4) exit("FAIL dashboard quick actions contract is incomplete.\n");
 $analytics = expect(callApi($kernel, '/api/v1/analytics/executive', 'GET', [], $headers), [200], 'executive analytics');
 if (($analytics['data']['scope']['tenant_id'] ?? null) !== $tenant || ($analytics['data']['provider']['configured'] ?? true) !== false) exit("FAIL executive analytics scope/provider contract.\n");
 expect(callApi($kernel, '/api/v1/workflows/cms/pages/publish', 'POST', [

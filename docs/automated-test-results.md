@@ -19,7 +19,7 @@
 | Admin account/public entry-point UX | PASS: TypeScript build covers Profile email-verification resend, profile menu, OS-aware System theme, and public Admin/Student/Teacher/Guardian login links |
 | Browser mutation CSRF contract | PASS: frontend and website builds include shared Sanctum CSRF-cookie/XSRF-header handling for authenticated and public POST flows |
 | MFA security acceptance | PASS: `make security-acceptance` against disposable PostgreSQL |
-| Website build | PASS: Next.js production build, 26 routes including operational Privacy/Terms pages |
+| Website build | PASS: Next.js production build, 29 routes including operational Privacy/Terms pages and public certificate/admit-card verification |
 | Flutter analysis/tests | BLOCKED: Flutter unavailable |
 | PostgreSQL integration | PASS: disposable migration and runtime acceptance; production DB untouched |
 | Redis integration | NOT REQUIRED for local baseline; optional infrastructure remains unverified |

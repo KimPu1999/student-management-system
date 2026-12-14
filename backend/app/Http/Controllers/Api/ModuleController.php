@@ -218,6 +218,7 @@ class ModuleController
         $values = $request->only($fields);
         $request->validate($this->fieldRules($table, $fields, false));
         $values = $this->normalizeValues($values, $table, $fields);
+        $this->enforceBranchScope($values, $definition, $request);
         $query = DB::table($table);
         $this->scope($query, $definition, $request);
         $key = $definition['key'] ?? 'id';
@@ -401,14 +402,47 @@ class ModuleController
     private function scopeValues(array &$values, array $definition, Request $request): void
     {
         $table = $this->table($definition);
+        $this->enforceBranchScope($values, $definition, $request);
         if (($definition['global'] ?? false) !== true && Schema::hasColumn($table, 'tenant_id')) {
             $values['tenant_id'] = $request->attributes->get('tenant_id');
-            if (($branchId = $request->attributes->get('branch_id')) && Schema::hasColumn($table, 'branch_id')) {
-                $values['branch_id'] = $branchId;
-            }
         }
         if (Schema::hasColumn($table, 'created_by') && !array_key_exists('created_by', $values)) {
             $values['created_by'] = $request->user()->getAuthIdentifier();
+        }
+    }
+
+    /**
+     * A tenant membership does not by itself authorize a caller to write to
+     * every branch. When a branch context is selected, the context wins and
+     * a conflicting body value is rejected rather than silently reassigned.
+     * Without a selected context, any supplied branch must still belong to
+     * the resolved tenant.
+     */
+    private function enforceBranchScope(array &$values, array $definition, Request $request): void
+    {
+        $table = $this->table($definition);
+        if (($definition['global'] ?? false) === true || !Schema::hasColumn($table, 'branch_id')) return;
+
+        $tenantId = (string) $request->attributes->get('tenant_id');
+        $selectedBranch = (string) ($request->attributes->get('branch_id') ?? '');
+        $bodyHasBranch = array_key_exists('branch_id', $values);
+        $bodyBranch = $bodyHasBranch && $values['branch_id'] !== null ? (string) $values['branch_id'] : '';
+
+        if ($bodyBranch !== '') {
+            $belongsToTenant = DB::table('branches')
+                ->where('id', $bodyBranch)
+                ->where('tenant_id', $tenantId)
+                ->exists();
+            if (!$belongsToTenant) {
+                throw ValidationException::withMessages(['branch_id' => 'The selected branch is not part of this school workspace.']);
+            }
+        }
+
+        if ($selectedBranch !== '') {
+            if ($bodyBranch !== '' && $bodyBranch !== $selectedBranch) {
+                throw ValidationException::withMessages(['branch_id' => 'The record branch conflicts with the selected branch workspace.']);
+            }
+            $values['branch_id'] = $selectedBranch;
         }
     }
 

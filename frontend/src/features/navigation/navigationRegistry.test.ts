@@ -12,6 +12,7 @@ describe('enterprise navigation registry', () => {
     const items = navigationRegistry.flatMap((group) => group.children || []);
     expect(items).toHaveLength(132);
     expect(items.map((item) => item.key)).toEqual(expect.arrayContaining(['dashboard', 'students', 'payments', 'website-pages', 'security', 'rag-integration']));
-    expect(items.every((item) => item.implemented)).toBe(true);
+    expect(items.filter((item) => !item.implemented).map((item) => item.key)).toEqual(['ai-assistant', 'rag-integration']);
+    expect(items.filter((item) => item.implemented)).toHaveLength(130);
   });
 });

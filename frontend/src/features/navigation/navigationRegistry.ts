@@ -36,6 +36,8 @@ const groups: NavigationGroup[] = [
 ];
 
 /** Runtime availability and permissions are resolved by Laravel's catalog. */
+const providerUnavailable = new Set(['ai-assistant', 'rag-integration']);
+
 export const navigationRegistry: NavigationItem[] = groups.map(([key, labelKey, items]) => ({
   key,
   labelKey,
@@ -47,6 +49,8 @@ export const navigationRegistry: NavigationItem[] = groups.map(([key, labelKey, 
     labelKey: `navigation.${item}`,
     href: item === 'dashboard' ? '#' : `#module/${item}`,
     icon: item,
-    implemented: true,
+    // These entries remain visible in the inventory so the missing provider
+    // boundary is explicit, but they must not be described as implemented.
+    implemented: !providerUnavailable.has(item),
   })),
 }));

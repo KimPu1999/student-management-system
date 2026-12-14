@@ -1,6 +1,6 @@
 import React, { FormEvent, useEffect, useState } from 'react';
 
-type RecoveryKind = 'forgot-password' | 'reset-password' | 'verify-email' | 'mfa';
+type RecoveryKind = 'forgot-password' | 'reset-password' | 'verify-email' | 'mfa' | 'register';
 
 async function recoveryApi(path: string, options: RequestInit = {}): Promise<{ message?: string; code?: string; data?: { user?: unknown } }> {
   const headers = new Headers({ Accept: 'application/json', ...(options.headers || {}) });
@@ -18,6 +18,7 @@ async function recoveryApi(path: string, options: RequestInit = {}): Promise<{ m
 export function RecoveryPage({ kind, navigate }: { kind: RecoveryKind; navigate: (path: string) => void }) {
   if (kind === 'verify-email') return <VerifyEmailPage navigate={navigate} />;
   if (kind === 'mfa') return <MfaPage navigate={navigate} />;
+  if (kind === 'register') return <RegisterPage navigate={navigate} />;
   return <PasswordRecoveryPage kind={kind} navigate={navigate} />;
 }
 
@@ -34,6 +35,22 @@ function PasswordRecoveryPage({ kind, navigate }: { kind: 'forgot-password' | 'r
   }
   const reset = kind === 'reset-password';
   return <AuthFrame eyebrow="ACCOUNT RECOVERY" title={reset ? 'Choose a new password' : 'Reset your password'} subtitle={reset ? 'Use a strong password with at least 12 characters.' : 'If the account exists, EDUCORE will send reset instructions.'}><form className="account-form" onSubmit={submit}><label>Email address<input name="email" type="email" autoComplete="email" required /></label>{reset && <><label>New password<input name="password" type="password" minLength={12} autoComplete="new-password" required /></label><label>Confirm password<input name="password_confirmation" type="password" minLength={12} autoComplete="new-password" required /></label></>}{error && <div className="error" role="alert">{error}</div>}{message && <div className="success-message" role="status">{message}</div>}<button className="primary" disabled={busy}>{busy ? 'Working…' : reset ? 'Update password' : 'Send instructions'}</button><button type="button" className="link center" onClick={() => navigate('/login')}>Return to sign in</button></form></AuthFrame>;
+}
+
+export function RegisterPage({ navigate }: { navigate: (path: string) => void }) {
+  const [message, setMessage] = useState(''); const [error, setError] = useState(''); const [busy, setBusy] = useState(false);
+  const invitation = new URLSearchParams(window.location.search).get('invitation') || '';
+  const selfRegistration = invitation === '';
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault(); setBusy(true); setMessage(''); setError('');
+    try {
+      const values = Object.fromEntries(new FormData(event.currentTarget));
+      const result = await recoveryApi(selfRegistration ? '/api/v1/auth/registration-requests' : '/api/v1/auth/register', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(values) });
+      setMessage(result.message || (selfRegistration ? 'Registration request received.' : 'Registration completed. Check your email to continue.'));
+      event.currentTarget.reset();
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Unable to complete registration.'); } finally { setBusy(false); }
+  }
+  return <AuthFrame eyebrow={selfRegistration ? 'WORKSPACE REQUEST' : 'INVITED ACCOUNT'} title={selfRegistration ? 'Request an EDUCORE workspace' : 'Create your EDUCORE account'} subtitle={selfRegistration ? 'Submit your organization details for review. No workspace access is granted automatically.' : 'Use the invitation token supplied by your school administrator.'}><form className="account-form" onSubmit={submit}><label>Full name<input name={selfRegistration ? 'full_name' : 'name'} autoComplete="name" required maxLength={160} /></label><label>Email address<input name="email" type="email" autoComplete="email" required /></label><label>Password<input name="password" type="password" autoComplete="new-password" minLength={12} required /></label><label>Confirm password<input name="password_confirmation" type="password" autoComplete="new-password" minLength={12} required /></label>{selfRegistration ? <><label>Organization name<input name="organization_name" required maxLength={200} /></label><label>Country<input name="country" required maxLength={100} /></label><label>Contact number<input name="contact_number" maxLength={40} /></label><label className="check"><input name="terms_accepted" type="checkbox" value="1" required /> I accept the terms and conditions</label><label className="check"><input name="privacy_acknowledged" type="checkbox" value="1" required /> I acknowledge the privacy policy</label></> : <label>Invitation token<input name="invitation_token" defaultValue={invitation} pattern="[a-fA-F0-9]{64}" minLength={64} maxLength={64} required /></label>}{error && <div className="error" role="alert">{error}</div>}{message && <div className="success-message" role="status">{message}</div>}<button className="primary" disabled={busy}>{busy ? 'Working…' : selfRegistration ? 'Submit request' : 'Create account'}</button><button type="button" className="link center" onClick={() => navigate('/login')}>Return to sign in</button></form></AuthFrame>;
 }
 
 function VerifyEmailPage({ navigate }: { navigate: (path: string) => void }) {

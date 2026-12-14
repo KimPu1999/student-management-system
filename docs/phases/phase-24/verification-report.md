@@ -8,8 +8,8 @@
 | PHP syntax | PASS | Existing PHP entrypoints remain valid after route-boundary update |
 | PostgreSQL execution | PASS | Disposable PostgreSQL cluster; `make acceptance` passed portal account linking, identity-scoped overview/resource reads, and service-request writes |
 | Laravel portal runtime | PASS for implemented baseline — Laravel HTTP-kernel acceptance passed teacher account linking, portal overview/access-event, notifications resource, and service-request workflows |
-| Canonical aggregation/context switching | PARTIAL — linked student/teacher/guardian identity summaries and resource reads are live with tenant/role checks; complete context switching remains |
+| Canonical aggregation/context switching | PARTIAL — linked student/teacher/guardian identity summaries, resource reads, identity-scoped CSV exports, and service-request submission/status are live with tenant/role checks; public portal workspace switching now reloads the selected authorized tenant; complete child-context and aggregation surfaces remain |
 | React/Flutter implementation | PASS for source baseline | Admin and public portal sources consume live identity-scoped portal summaries/resources; Flutter compilation remains unavailable |
 | Browser/performance/security verification | BLOCKED | Required tooling unavailable |
 
-Complete portal bootstrap, workspace switching, child context, dashboard metric aggregation, exports, performance, and security results remain unverified beyond the implemented baseline.
+Complete portal bootstrap, child context, dashboard metric aggregation, performance, and security results remain unverified beyond the implemented baseline; public web workspace switching and CSV export are source/build/runtime-verified while browser interaction remains unavailable.

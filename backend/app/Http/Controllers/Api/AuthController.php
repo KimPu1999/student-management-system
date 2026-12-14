@@ -74,6 +74,128 @@ class AuthController
         return response()->json(['success' => true, 'message' => 'Mobile token issued.', 'data' => ['token' => $token, 'token_type' => 'Bearer', 'expires_at' => $expiresAt]]);
     }
 
+    /**
+     * Register an invited user without issuing a session before email
+     * verification. Invitation tokens are stored only as SHA-256 digests and
+     * are consumed atomically with the membership/role assignment.
+     */
+    public function register(\Illuminate\Http\Request $request): JsonResponse
+    {
+        $data = $request->validate([
+            'name' => ['required', 'string', 'max:160'],
+            'email' => ['required', 'email', 'max:190'],
+            'password' => ['required', 'string', 'min:12', 'max:255', 'confirmed'],
+            'invitation_token' => ['nullable', 'string', 'size:64'],
+        ]);
+        $email = strtolower(trim($data['email']));
+        abort_if(DB::table('users')->where('email', $email)->exists(), 422, 'An account already exists for this email address.');
+
+        $invitation = null;
+        $invitationHash = !empty($data['invitation_token']) ? hash('sha256', $data['invitation_token']) : null;
+        if ($invitationHash !== null) {
+            abort_unless(Schema::hasTable('user_invitations'), 422, 'This invitation is no longer available.');
+        }
+
+        $userId = (string) Str::uuid();
+        DB::transaction(function () use ($data, $email, $invitationHash, &$invitation, $userId): void {
+            if ($invitationHash !== null) {
+                $invitation = DB::table('user_invitations')
+                    ->where('token_hash', $invitationHash)
+                    ->where('status', 'pending')
+                    ->whereNull('accepted_at')
+                    ->lockForUpdate()
+                    ->first();
+                abort_unless($invitation && now()->lessThanOrEqualTo($invitation->expires_at), 422, 'This invitation is invalid or expired.');
+                abort_unless(strcasecmp((string) $invitation->email, $email) === 0, 422, 'This invitation belongs to a different email address.');
+            }
+            DB::table('users')->insert([
+                'id' => $userId,
+                'name' => $data['name'],
+                'email' => $email,
+                'password' => Hash::make($data['password']),
+                'status' => 'pending_email_verification',
+                'created_at' => now(),
+                'updated_at' => now(),
+            ]);
+
+            if (!$invitation) return;
+            DB::table('tenant_memberships')->insert([
+                'id' => (string) Str::uuid(),
+                'tenant_id' => $invitation->tenant_id,
+                'user_id' => $userId,
+                'status' => 'active',
+                'created_at' => now(),
+                'updated_at' => now(),
+            ]);
+            if ($invitation->role_id) {
+                DB::table('user_role_assignments')->insert([
+                    'user_id' => $userId,
+                    'role_id' => $invitation->role_id,
+                    'tenant_id' => $invitation->tenant_id,
+                    'branch_id' => $invitation->branch_id,
+                    'status' => 'active',
+                    'assigned_by' => $invitation->created_by,
+                ]);
+            }
+            DB::table('user_invitations')->where('id', $invitation->id)->update([
+                'status' => 'accepted',
+                'accepted_at' => now(),
+                'updated_at' => now(),
+            ]);
+        });
+
+        $user = \App\Models\User::query()->findOrFail($userId);
+        try {
+            $user->sendEmailVerificationNotification();
+        } catch (Throwable $exception) {
+            report($exception);
+        }
+
+        return response()->json([
+            'success' => true,
+            'message' => 'Registration completed. Verify your email before signing in.',
+            'data' => ['user' => $user, 'email_verification_required' => true],
+        ], 201);
+    }
+
+    /** Store a self-registration request without granting tenant access. */
+    public function registrationRequest(\Illuminate\Http\Request $request): JsonResponse
+    {
+        $data = $request->validate([
+            'full_name' => ['required', 'string', 'max:160'],
+            'email' => ['required', 'email', 'max:190'],
+            'password' => ['required', 'string', 'min:12', 'max:255', 'confirmed'],
+            'organization_name' => ['required', 'string', 'max:200'],
+            'country' => ['required', 'string', 'max:100'],
+            'contact_number' => ['nullable', 'string', 'max:40'],
+            'terms_accepted' => ['accepted'],
+            'privacy_acknowledged' => ['accepted'],
+        ]);
+        $email = strtolower(trim($data['email']));
+        abort_if(DB::table('users')->where('email', $email)->exists(), 422, 'An account already exists for this email address.');
+        abort_if(!Schema::hasTable('registration_requests'), 503, 'Registration requests are unavailable.');
+
+        DB::table('registration_requests')->insert([
+            'id' => (string) Str::uuid(),
+            'full_name' => $data['full_name'],
+            'email' => $email,
+            'password_hash' => Hash::make($data['password']),
+            'organization_name' => $data['organization_name'],
+            'country' => $data['country'],
+            'contact_number' => $data['contact_number'] ?? null,
+            'terms_accepted_at' => now(),
+            'privacy_acknowledged_at' => now(),
+            'status' => 'pending_email_verification',
+            'created_at' => now(),
+        ]);
+
+        return response()->json([
+            'success' => true,
+            'message' => 'Registration request received. EDUCORE will review the workspace details before access is provisioned.',
+            'data' => ['email_verification_required' => true, 'workspace_access' => 'pending_review'],
+        ], 202);
+    }
+
     public function me(): JsonResponse
     {
         $user = request()->user();

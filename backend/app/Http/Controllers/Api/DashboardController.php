@@ -18,6 +18,30 @@ class DashboardController
             if ($branchId && Schema::hasColumn($table, 'branch_id')) $query->where("{$table}.branch_id", $branchId);
             return $query;
         };
+        $canManage = static function (string $module) use ($request, $tenantId): bool {
+            $userId = (string) $request->user()->getAuthIdentifier();
+            $roles = DB::table('user_role_assignments')
+                ->join('roles', 'roles.id', '=', 'user_role_assignments.role_id')
+                ->where('user_role_assignments.user_id', $userId)
+                ->where('user_role_assignments.tenant_id', $tenantId)
+                ->where('user_role_assignments.status', 'active')
+                ->where('roles.status', 'active');
+            if ((clone $roles)->whereIn('roles.slug', ['super-administrator', 'super_admin', 'owner'])->exists()) return true;
+            return DB::table('role_permissions')
+                ->join('permissions', 'permissions.id', '=', 'role_permissions.permission_id')
+                ->join('user_role_assignments', 'user_role_assignments.role_id', '=', 'role_permissions.role_id')
+                ->join('roles', 'roles.id', '=', 'user_role_assignments.role_id')
+                ->where('user_role_assignments.user_id', $userId)
+                ->where('user_role_assignments.tenant_id', $tenantId)
+                ->where('user_role_assignments.status', 'active')
+                ->where('roles.status', 'active')
+                ->where('permissions.implemented', true)
+                ->where(function ($query) use ($module): void {
+                    $query->where(function ($nested) use ($module): void {
+                        $nested->where('permissions.resource', $module)->where('permissions.action', 'manage');
+                    })->orWhere('permissions.name', $module . '.manage');
+                })->exists();
+        };
         $count = static function (string $table) use ($scope): ?int {
             if (!Schema::hasTable($table)) return null;
             return $scope(DB::table($table), $table)->count();
@@ -125,6 +149,13 @@ class DashboardController
                 'upcoming_examination_sessions' => $upcomingExaminationSessions,
                 'enrollment_trend' => $enrollmentTrend,
                 'finance_trend' => $financeTrend,
+                'quick_actions' => array_values(array_filter([
+                    ['key' => 'students', 'label' => 'Add student', 'module' => 'students'],
+                    ['key' => 'employees', 'label' => 'Add employee', 'module' => 'employees'],
+                    ['key' => 'attendance', 'label' => 'Record attendance', 'module' => 'student-attendance'],
+                    ['key' => 'invoice', 'label' => 'Create invoice', 'module' => 'invoices'],
+                    ['key' => 'admission', 'label' => 'Review admissions', 'module' => 'applications'],
+                ], static fn (array $action): bool => $canManage($action['module']))),
             ],
         ]);
     }

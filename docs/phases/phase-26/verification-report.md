@@ -5,7 +5,7 @@
 | PHP syntax | PASS (`php -l backend/public/index.php`) |
 | Mobile table contract | PASS (18 declarations) |
 | Permission catalog | PASS (6 upserts) |
-| Flutter source and ARB presence | PASS — source audit repaired the out-of-scope login fallback and verified portal API integration; compiler execution remains unavailable |
+| Flutter source and ARB presence | PASS — source audit verifies secure-token/MFA restoration, exact role-alias portal selection without unauthorized fallback entries, and portal API integration; compiler execution remains unavailable |
 | Protected mobile boundary | PASS (fail-closed probe) |
 | Flutter/Dart SDK | BLOCKED (unavailable) |
 | Android build/device | BLOCKED (toolchain unavailable) |
