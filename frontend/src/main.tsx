@@ -6,6 +6,7 @@ import { AccountPage } from './features/auth/AccountPages';
 import { RecoveryPage } from './features/auth/RecoveryPages';
 import { ExecutiveAnalyticsPage } from './features/analytics/ExecutiveAnalyticsPage';
 import { EnterpriseModulePage } from './features/modules/EnterpriseModulePage';
+import { backendConnectionError, ensureCsrf, fetchBackend } from './lib/network';
 
 type Locale = 'en' | 'my';
 type Theme = 'system' | 'light' | 'dark';
@@ -56,11 +57,11 @@ const fallbackGroups: ModuleGroup[] = [
 async function api<T>(path: string, options: RequestInit = {}): Promise<T> {
   const headers = new Headers({ Accept: 'application/json', ...(options.headers || {}) });
   if (options.method && !['GET', 'HEAD', 'OPTIONS'].includes(options.method.toUpperCase())) {
-    await fetch('/sanctum/csrf-cookie', { credentials: 'include' });
-    const token = decodeURIComponent(document.cookie.split('; ').find((cookie) => cookie.startsWith('XSRF-TOKEN='))?.split('=')[1] || '');
-    if (token) headers.set('X-XSRF-TOKEN', token);
+    await ensureCsrf(headers);
   }
-  const response = await fetch(path, { ...options, credentials: 'include', headers });
+  let response: Response;
+  try { response = await fetchBackend(path, { ...options, credentials: 'include', headers }); }
+  catch (error) { throw backendConnectionError(error, path); }
   const body = await response.json().catch(() => ({}));
   if (!response.ok) throw new Error(body.message || 'Request failed (' + response.status + ')');
   return body as T;
@@ -88,9 +89,7 @@ function Login({ t, onSignedIn, navigate }: { t: Copy; onSignedIn: () => void; n
   async function submit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault(); const form = event.currentTarget; if (!(form instanceof HTMLFormElement)) return; setBusy(true); setError('');
     try {
-      await fetch('/sanctum/csrf-cookie', { credentials: 'include' });
-      const token = decodeURIComponent(document.cookie.split('; ').find((cookie) => cookie.startsWith('XSRF-TOKEN='))?.split('=')[1] || '');
-      const result = await api<{ code?: string; data?: { challenge_id?: string } }>('/api/v1/auth/login', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-XSRF-TOKEN': token }, body: JSON.stringify(Object.fromEntries(new FormData(form))) });
+      const result = await api<{ code?: string; data?: { challenge_id?: string } }>('/api/v1/auth/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(Object.fromEntries(new FormData(form))) });
       if (result.code === 'MFA_REQUIRED' && result.data?.challenge_id) { navigate('/mfa?challenge=' + encodeURIComponent(result.data.challenge_id)); return; }
       onSignedIn();
     } catch (reason) { setError(reason instanceof Error ? reason.message : 'Authentication service unavailable.'); } finally { setBusy(false); }

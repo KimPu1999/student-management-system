@@ -2,8 +2,7 @@
 
 import Link from 'next/link';
 import { useEffect, useState } from 'react';
-
-const apiBase = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000';
+import { apiJson } from '../lib/api';
 
 export default function VerifyCertificate() {
   const [token, setToken] = useState('');
@@ -14,9 +13,7 @@ export default function VerifyCertificate() {
   async function verify(value = token) {
     setBusy(true); setMessage(''); setCertificate(null);
     try {
-      const response = await fetch(apiBase + '/api/v1/public/certificates/verify/' + encodeURIComponent(value.trim()), { headers: { Accept: 'application/json' } });
-      const body = await response.json();
-      if (!response.ok) throw new Error(body.message || 'Certificate could not be verified.');
+      const body = await apiJson<{ data: { certificate: Record<string, string | null> } }>('/api/v1/public/certificates/verify/' + encodeURIComponent(value.trim()));
       setCertificate(body.data.certificate);
     } catch (error) { setMessage(error instanceof Error ? error.message : 'Certificate could not be verified.'); }
     finally { setBusy(false); }

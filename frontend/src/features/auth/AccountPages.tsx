@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { ensureCsrf, fetchBackend } from '../../lib/network';
 
 type AccountUser = { id: string; name: string; email: string; email_verified_at?: string | null; status?: string };
 type SecurityStatus = { email_verified: boolean; mfa_enabled: boolean; mfa_required: boolean; active_tokens: number; recovery_codes_remaining: number };
@@ -8,11 +9,9 @@ type LoginAttempt = { id: string; channel: string; succeeded: boolean; user_agen
 async function accountApi<T>(path: string, options: RequestInit = {}): Promise<T> {
   const headers = new Headers({ Accept: 'application/json', ...(options.headers || {}) });
   if (options.method && !['GET', 'HEAD', 'OPTIONS'].includes(options.method.toUpperCase())) {
-    await fetch('/sanctum/csrf-cookie', { credentials: 'include' });
-    const token = decodeURIComponent(document.cookie.split('; ').find((cookie) => cookie.startsWith('XSRF-TOKEN='))?.split('=')[1] || '');
-    if (token) headers.set('X-XSRF-TOKEN', token);
+    await ensureCsrf(headers);
   }
-  const response = await fetch(path, { ...options, credentials: 'include', headers });
+  const response = await fetchBackend(path, { ...options, credentials: 'include', headers });
   const body = await response.json().catch(() => ({}));
   if (!response.ok) throw new Error(body.message || `Request failed (${response.status})`);
   return body as T;

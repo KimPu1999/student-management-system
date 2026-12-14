@@ -3,8 +3,7 @@
 import Link from 'next/link';
 import { useParams } from 'next/navigation';
 import { useEffect, useState } from 'react';
-
-const apiBase = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000';
+import { apiJson } from '../../lib/api';
 const tenantSlug = process.env.NEXT_PUBLIC_TENANT_SLUG || 'educore-test-school';
 
 export default function CmsPage() {
@@ -12,8 +11,7 @@ export default function CmsPage() {
   const [page, setPage] = useState<{ title?: string; summary?: string; blocks?: Array<{ payload?: { content?: string } }> } | null>(null);
   const [error, setError] = useState('Loading published page…');
   useEffect(() => {
-    fetch(apiBase + '/api/v1/public/cms/pages/' + encodeURIComponent(params.slug) + '?tenant_slug=' + encodeURIComponent(tenantSlug))
-      .then((response) => response.json())
+    apiJson<{ success: boolean; message?: string; data: { translation?: { title?: string; summary?: string }; blocks?: Array<{ payload?: { content?: string } }> } }>('/api/v1/public/cms/pages/' + encodeURIComponent(params.slug) + '?tenant_slug=' + encodeURIComponent(tenantSlug))
       .then((body) => { if (!body.success) throw new Error(body.message); setPage({ title: body.data.translation?.title, summary: body.data.translation?.summary, blocks: body.data.blocks }); setError(''); })
       .catch((reason) => setError(reason instanceof Error ? reason.message : 'Published page unavailable.'));
   }, [params.slug]);

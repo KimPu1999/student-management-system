@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { fetchBackend } from '../../lib/network';
 
 type AnalyticsData = {
   scope: { tenant_id: string; privacy: string };
@@ -22,7 +23,7 @@ type AnalyticsData = {
 };
 
 async function analyticsApi(path: string, tenantId: string): Promise<{ data: AnalyticsData }> {
-  const response = await fetch(path, { credentials: 'include', headers: { Accept: 'application/json', 'X-Tenant-Id': tenantId } });
+  const response = await fetchBackend(path, { credentials: 'include', headers: { Accept: 'application/json', 'X-Tenant-Id': tenantId } });
   const body = await response.json().catch(() => ({}));
   if (!response.ok) throw new Error(body.message || `Request failed (${response.status})`);
   return body;

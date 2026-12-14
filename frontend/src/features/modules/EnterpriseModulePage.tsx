@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { WorkflowActionPanel } from '../workflows/WorkflowActionPanel';
+import { ensureCsrf, fetchBackend } from '../../lib/network';
 
 type Copy = { search: string; retry: string; create: string; save: string; cancel: string; archive: string; readOnly: string; live: string; noData: string };
 type RecordValue = Record<string, unknown>;
@@ -10,11 +11,9 @@ type ModuleResponse = { data: ModuleData };
 async function moduleApi<T>(path: string, options: RequestInit = {}): Promise<T> {
   const headers = new Headers({ Accept: 'application/json', ...(options.headers || {}) });
   if (options.method && !['GET', 'HEAD', 'OPTIONS'].includes(options.method.toUpperCase())) {
-    await fetch('/sanctum/csrf-cookie', { credentials: 'include' });
-    const token = decodeURIComponent(document.cookie.split('; ').find((cookie) => cookie.startsWith('XSRF-TOKEN='))?.split('=')[1] || '');
-    if (token) headers.set('X-XSRF-TOKEN', token);
+    await ensureCsrf(headers);
   }
-  const response = await fetch(path, { ...options, credentials: 'include', headers });
+  const response = await fetchBackend(path, { ...options, credentials: 'include', headers });
   const body = await response.json().catch(() => ({}));
   if (!response.ok) {
     const validation = body.errors && typeof body.errors === 'object' ? Object.values(body.errors as Record<string, unknown>).flat().filter((item): item is string => typeof item === 'string').join(' ') : '';
@@ -62,7 +61,7 @@ export function EnterpriseModulePage({ module, tenantId, t }: { module: string; 
 
   async function exportCsv() {
     setBusy(true); setError('');
-    try { const params = new URLSearchParams({ q: query, status }); const response = await fetch(`/api/v1/modules/${module}/export?${params.toString()}`, { credentials: 'include', headers: { Accept: 'text/csv', 'X-Tenant-Id': tenantId } }); if (!response.ok) { const body = await response.json().catch(() => ({})); throw new Error(body.message || `Export failed (${response.status})`); } const blob = await response.blob(); const url = URL.createObjectURL(blob); const anchor = document.createElement('a'); anchor.href = url; anchor.download = `${module}-export.csv`; anchor.click(); URL.revokeObjectURL(url); } catch (reason) { setError(reason instanceof Error ? reason.message : 'Unable to export records.'); } finally { setBusy(false); }
+    try { const params = new URLSearchParams({ q: query, status }); const response = await fetchBackend(`/api/v1/modules/${module}/export?${params.toString()}`, { credentials: 'include', headers: { Accept: 'text/csv', 'X-Tenant-Id': tenantId } }); if (!response.ok) { const body = await response.json().catch(() => ({})); throw new Error(body.message || `Export failed (${response.status})`); } const blob = await response.blob(); const url = URL.createObjectURL(blob); const anchor = document.createElement('a'); anchor.href = url; anchor.download = `${module}-export.csv`; anchor.click(); URL.revokeObjectURL(url); } catch (reason) { setError(reason instanceof Error ? reason.message : 'Unable to export records.'); } finally { setBusy(false); }
   }
 
   if (!tenantId) return <section className="content"><div className="empty-state"><h2>Select a workspace</h2><p>Choose an authorized school workspace before opening this module.</p></div></section>;

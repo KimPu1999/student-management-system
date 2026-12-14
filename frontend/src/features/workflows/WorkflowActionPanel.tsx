@@ -1,5 +1,6 @@
 import React, { FormEvent, useMemo, useState } from 'react';
 import { formDataToObject } from '../../lib/formData';
+import { ensureCsrf, fetchBackend } from '../../lib/network';
 
 type FieldType = 'text' | 'number' | 'date' | 'textarea' | 'checkbox';
 type WorkflowField = { name: string; label: string; type?: FieldType; required?: boolean; placeholder?: string };
@@ -32,11 +33,9 @@ async function submitWorkflow(endpoint: string, tenantId: string, form: HTMLForm
     payload[key] = Array.isArray(value) ? value.map(stringify) : stringify(value);
   });
   form.querySelectorAll<HTMLInputElement>('input[type="checkbox"]').forEach((input) => { payload[input.name] = input.checked; });
-  await fetch('/sanctum/csrf-cookie', { credentials: 'include' });
-  const xsrf = decodeURIComponent(document.cookie.split('; ').find((cookie) => cookie.startsWith('XSRF-TOKEN='))?.split('=')[1] || '');
   const headers = new Headers({ Accept: 'application/json', 'Content-Type': 'application/json', 'X-Tenant-Id': tenantId });
-  if (xsrf) headers.set('X-XSRF-TOKEN', xsrf);
-  const response = await fetch(endpoint, { method: 'POST', credentials: 'include', headers, body: JSON.stringify(payload) });
+  await ensureCsrf(headers);
+  const response = await fetchBackend(endpoint, { method: 'POST', credentials: 'include', headers, body: JSON.stringify(payload) });
   const body = await response.json().catch(() => ({}));
   if (!response.ok) {
     const validation = body.errors && typeof body.errors === 'object' ? Object.values(body.errors as Record<string, unknown>).flat().filter((item): item is string => typeof item === 'string').join(' ') : '';

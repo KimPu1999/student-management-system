@@ -1,15 +1,14 @@
 import React, { FormEvent, useEffect, useState } from 'react';
+import { ensureCsrf, fetchBackend } from '../../lib/network';
 
 type RecoveryKind = 'forgot-password' | 'reset-password' | 'verify-email' | 'mfa' | 'register';
 
 async function recoveryApi(path: string, options: RequestInit = {}): Promise<{ message?: string; code?: string; data?: { user?: unknown } }> {
   const headers = new Headers({ Accept: 'application/json', ...(options.headers || {}) });
   if (options.method && !['GET', 'HEAD', 'OPTIONS'].includes(options.method.toUpperCase())) {
-    await fetch('/sanctum/csrf-cookie', { credentials: 'include' });
-    const token = decodeURIComponent(document.cookie.split('; ').find((cookie) => cookie.startsWith('XSRF-TOKEN='))?.split('=')[1] || '');
-    if (token) headers.set('X-XSRF-TOKEN', token);
+    await ensureCsrf(headers);
   }
-  const response = await fetch(path, { ...options, credentials: 'include', headers });
+  const response = await fetchBackend(path, { ...options, credentials: 'include', headers });
   const body = await response.json().catch(() => ({}));
   if (!response.ok) throw new Error(body.message || `Request failed (${response.status})`);
   return body;

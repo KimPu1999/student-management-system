@@ -118,6 +118,16 @@ expect(callApi($kernel, '/api/v1/auth/registration-requests', 'POST', [
     'terms_accepted' => '1',
     'privacy_acknowledged' => '1',
 ]), [202], 'self-registration request');
+expect(callApi($kernel, '/api/v1/auth/registration-requests', 'POST', [
+    'full_name' => 'Duplicate Workspace Request',
+    'email' => $selfRegistrationEmail,
+    'password' => 'WorkReq26!x',
+    'password_confirmation' => 'WorkReq26!x',
+    'organization_name' => 'Duplicate Requested School',
+    'country' => 'Myanmar',
+    'terms_accepted' => '1',
+    'privacy_acknowledged' => '1',
+]), [422], 'duplicate self-registration email denial');
 $selfRequest = \Illuminate\Support\Facades\DB::table('registration_requests')->where('email', $selfRegistrationEmail)->latest('created_at')->first();
 if (!$selfRequest || $selfRequest->status !== 'pending_email_verification' || !\Illuminate\Support\Facades\Hash::check('WorkReq26!x', $selfRequest->password_hash) || \Illuminate\Support\Facades\DB::table('users')->where('email', $selfRegistrationEmail)->exists()) {
     exit("FAIL self-registration request did not remain pending with a hashed password and no user access.\n");

@@ -1,7 +1,7 @@
 'use client';
 
 import { FormEvent, useState } from 'react';
-import { apiBase, apiFetch } from '../lib/api';
+import { apiFetch, apiJson } from '../lib/api';
 
 type JsonRecord = Record<string, unknown>;
 type PortalWorkspace = { id: string; name: string; roles: string[] };
@@ -24,12 +24,12 @@ export default function PortalLogin({ role, title, description }: { role: string
 
   async function loadPortal(token: string, selectedTenantId?: string) {
     const authHeaders = { Accept: 'application/json', Authorization: `Bearer ${token}` };
-    const me = await readJson(await fetch(apiBase + '/api/v1/auth/me', { headers: authHeaders }));
+    const me = await apiJson('/api/v1/auth/me', { headers: authHeaders });
     const memberships = (me.data as JsonRecord | undefined)?.memberships as JsonRecord[] | undefined;
     const workspaces = (memberships || []).map((membership) => ({ id: String(membership.id || ''), name: String(membership.name || 'School workspace'), roles: Array.isArray(membership.roles) ? membership.roles.map(String) : [] })).filter((workspace) => workspace.id);
     const tenantId = selectedTenantId && workspaces.some((workspace) => workspace.id === selectedTenantId) ? selectedTenantId : String(workspaces[0]?.id || '');
     if (!tenantId) throw new Error('No authorized school workspace is available for this account.');
-    const overview = await readJson(await fetch(`${apiBase}/api/v1/portal/overview?portal_type=${encodeURIComponent(role.toLowerCase())}`, { headers: { ...authHeaders, 'X-Tenant-Id': tenantId } }));
+    const overview = await apiJson(`/api/v1/portal/overview?portal_type=${encodeURIComponent(role.toLowerCase())}`, { headers: { ...authHeaders, 'X-Tenant-Id': tenantId } });
     const data = (overview.data || {}) as JsonRecord;
     setPortal({ token, tenantId, workspaces, links: (data.module_links as string[] | undefined) || [], summary: (data.summary as JsonRecord | undefined) || {}, identity: (data.identity as JsonRecord | undefined) || {}, serviceRequests: (data.service_requests as JsonRecord[] | undefined) || [] });
     setMessage(`${role} portal loaded from the live school workspace.`);
@@ -81,7 +81,7 @@ export default function PortalLogin({ role, title, description }: { role: string
     if (!portal) return;
     setBusy(true); setError('');
     try {
-      const body = await readJson(await fetch(`${apiBase}/api/v1/portal/resources/${key}?portal_type=${encodeURIComponent(role.toLowerCase())}`, { headers: { Accept: 'application/json', Authorization: `Bearer ${portal.token}`, 'X-Tenant-Id': portal.tenantId } }));
+      const body = await apiJson(`/api/v1/portal/resources/${key}?portal_type=${encodeURIComponent(role.toLowerCase())}`, { headers: { Accept: 'application/json', Authorization: `Bearer ${portal.token}`, 'X-Tenant-Id': portal.tenantId } });
       const data = (body.data || {}) as JsonRecord;
       setResource({ key, linked: Boolean(data.linked), records: (data.records as JsonRecord[] | undefined) || [] });
     } catch (reason) { setError(reason instanceof Error ? reason.message : 'Portal resource unavailable.'); } finally { setBusy(false); }
@@ -91,7 +91,7 @@ export default function PortalLogin({ role, title, description }: { role: string
     if (!portal) return;
     setBusy(true); setError('');
     try {
-      const response = await fetch(`${apiBase}/api/v1/portal/resources/${key}/export?portal_type=${encodeURIComponent(role.toLowerCase())}`, { headers: { Accept: 'text/csv', Authorization: `Bearer ${portal.token}`, 'X-Tenant-Id': portal.tenantId } });
+      const response = await apiFetch(`/api/v1/portal/resources/${key}/export?portal_type=${encodeURIComponent(role.toLowerCase())}`, { headers: { Accept: 'text/csv', Authorization: `Bearer ${portal.token}`, 'X-Tenant-Id': portal.tenantId } });
       if (!response.ok) { const body = await response.json().catch(() => ({})); throw new Error(String(body.message || `Export failed (${response.status})`)); }
       const blob = await response.blob();
       const url = URL.createObjectURL(blob); const anchor = document.createElement('a'); anchor.href = url; anchor.download = `educore-${key}.csv`; anchor.click(); URL.revokeObjectURL(url);
@@ -109,7 +109,7 @@ export default function PortalLogin({ role, title, description }: { role: string
         subject: (form.elements.namedItem('subject') as HTMLInputElement)?.value || '',
         description: (form.elements.namedItem('description') as HTMLTextAreaElement)?.value || '',
       };
-      const response = await fetch(apiBase + '/api/v1/portal/service-requests', { method: 'POST', headers: { Accept: 'application/json', 'Content-Type': 'application/json', Authorization: `Bearer ${portal.token}`, 'X-Tenant-Id': portal.tenantId }, body: JSON.stringify({ ...values, portal_type: role.toLowerCase() }) });
+      const response = await apiFetch('/api/v1/portal/service-requests', { method: 'POST', headers: { Accept: 'application/json', 'Content-Type': 'application/json', Authorization: `Bearer ${portal.token}`, 'X-Tenant-Id': portal.tenantId }, body: JSON.stringify({ ...values, portal_type: role.toLowerCase() }) });
       await readJson(response); form.reset(); await loadPortal(portal.token, portal.tenantId); setMessage('Your service request was submitted to the school workspace.');
     } catch (reason) { setError(reason instanceof Error ? reason.message : 'Unable to submit the service request.'); } finally { setBusy(false); }
   }

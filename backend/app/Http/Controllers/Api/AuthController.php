@@ -174,6 +174,14 @@ class AuthController
         $email = strtolower(trim($data['email']));
         abort_if(DB::table('users')->where('email', $email)->exists(), 422, 'An account already exists for this email address.');
         abort_if(!Schema::hasTable('registration_requests'), 503, 'Registration requests are unavailable.');
+        abort_if(
+            DB::table('registration_requests')
+                ->where('email', $email)
+                ->where('status', 'pending_email_verification')
+                ->exists(),
+            422,
+            'A registration request already exists for this email address.'
+        );
 
         DB::table('registration_requests')->insert([
             'id' => (string) Str::uuid(),

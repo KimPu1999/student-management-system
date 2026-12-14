@@ -3,9 +3,8 @@
 import Link from 'next/link';
 import { FormEvent, useEffect, useState } from 'react';
 import SiteShell from '../components/SiteShell';
-import { apiFetch } from '../lib/api';
+import { apiFetch, apiJson } from '../lib/api';
 
-const apiBase = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000';
 const defaultTenant = process.env.NEXT_PUBLIC_TENANT_SLUG || 'educore-test-school';
 
 type Intake = { id: string; name: string; code: string };
@@ -19,8 +18,7 @@ export default function Apply() {
 
   useEffect(() => {
     if (!tenantSlug) return;
-    fetch(apiBase + '/api/v1/public/admissions/intakes?tenant_slug=' + encodeURIComponent(tenantSlug))
-      .then((response) => response.json())
+    apiJson<{ success: boolean; message?: string; data: { intakes: Intake[] } }>('/api/v1/public/admissions/intakes?tenant_slug=' + encodeURIComponent(tenantSlug))
       .then((body) => { if (!body.success) throw new Error(body.message); setIntakes(body.data.intakes); })
       .catch((reason) => setError(reason instanceof Error ? reason.message : 'Unable to load admission intakes.'));
   }, [tenantSlug]);

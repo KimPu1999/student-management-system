@@ -2,8 +2,7 @@
 
 import Link from 'next/link';
 import { useEffect, useState } from 'react';
-
-const apiBase = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000';
+import { apiJson } from '../lib/api';
 
 export default function VerifyAdmitCard() {
   const [token, setToken] = useState('');
@@ -12,7 +11,7 @@ export default function VerifyAdmitCard() {
   const [busy, setBusy] = useState(false);
   async function verify(value = token) {
     setBusy(true); setMessage(''); setCard(null);
-    try { const response = await fetch(apiBase + '/api/v1/public/admit-cards/verify/' + encodeURIComponent(value.trim()), { headers: { Accept: 'application/json' } }); const body = await response.json(); if (!response.ok) throw new Error(body.message || 'Admit card could not be verified.'); setCard(body.data.admit_card); }
+    try { const body = await apiJson<{ data: { admit_card: Record<string, string | null> } }>('/api/v1/public/admit-cards/verify/' + encodeURIComponent(value.trim())); setCard(body.data.admit_card); }
     catch (error) { setMessage(error instanceof Error ? error.message : 'Admit card could not be verified.'); }
     finally { setBusy(false); }
   }
