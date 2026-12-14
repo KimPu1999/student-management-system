@@ -7,7 +7,7 @@ export default function ContactForm() {
   const [state, setState] = useState<'idle' | 'busy' | 'success' | 'error'>('idle');
   const [message, setMessage] = useState('');
   async function submit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault(); const form = event.currentTarget; if (!(form instanceof HTMLFormElement)) return; setState('busy'); setMessage('');
+    event.preventDefault(); const form = event.currentTarget; if (!(form instanceof HTMLFormElement)) return; if (state === 'busy') return; setState('busy'); setMessage('');
     try {
       const response = await apiFetch('/api/v1/public/contact', { method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json' }, body: JSON.stringify(Object.fromEntries(new FormData(form))) });
       const body = await response.json();

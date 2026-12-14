@@ -1,4 +1,4 @@
-const configuredApiBase = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000';
+const configuredApiBase = process.env.NEXT_PUBLIC_API_URL || 'http://127.0.0.1:8000';
 
 function resolvedApiBase(): string {
   if (typeof window === 'undefined') return configuredApiBase;
@@ -18,6 +18,18 @@ function backendError(error: unknown, path: string): Error {
     return new Error(`Unable to reach the EDUCORE backend at ${resolvedApiBase()}${path}. Confirm Laravel is running on port 8000 and PostgreSQL is ready.`);
   }
   return error instanceof Error ? error : new Error('The EDUCORE backend request failed.');
+}
+
+export function backendResponseError(status: number, body: unknown, path: string): Error {
+  const record = body && typeof body === 'object' ? body as { message?: unknown } : {};
+  const message = typeof record.message === 'string' ? record.message : '';
+  if (status === 401) return new Error(message || 'Your session has expired. Please sign in again.');
+  if (status === 403) return new Error(message || 'You are not authorized to perform this action.');
+  if (status === 419) return new Error('The CSRF session expired. Refresh the page and try again.');
+  if (status === 422) return new Error(message || 'Please correct the submitted information.');
+  if (status === 500) return new Error('The EDUCORE backend failed while processing this request.');
+  if (status === 503) return new Error('The EDUCORE backend or database is temporarily unavailable.');
+  return new Error(message || `Request to ${path} failed (HTTP ${status}).`);
 }
 
 function xsrfCookie(): string {
@@ -44,7 +56,7 @@ export async function apiFetch(path: string, options: RequestInit = {}): Promise
 export async function apiJson<T = Record<string, unknown>>(path: string, options: RequestInit = {}): Promise<T> {
   const response = await apiFetch(path, options);
   const body = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(body.message || `Request failed (${response.status})`);
+  if (!response.ok) throw backendResponseError(response.status, body, path);
   return body as T;
 }
 

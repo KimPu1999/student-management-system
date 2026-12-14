@@ -9,7 +9,7 @@ export default function ForgotPassword() {
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   async function submit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault(); const form = event.currentTarget; if (!(form instanceof HTMLFormElement)) return; setBusy(true); setMessage(''); setError('');
+    event.preventDefault(); const form = event.currentTarget; if (!(form instanceof HTMLFormElement)) return; if (busy) return; setBusy(true); setMessage(''); setError('');
     try {
       const email = new FormData(form).get('email');
       const response = await apiFetch('/api/v1/auth/forgot-password', { method: 'POST', headers: { Accept: 'application/json', 'Content-Type': 'application/json' }, body: JSON.stringify({ email }) });

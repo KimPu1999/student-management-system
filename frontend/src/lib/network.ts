@@ -5,6 +5,18 @@ export function backendConnectionError(error: unknown, endpoint = '/api'): Error
   return error instanceof Error ? error : new Error('The EDUCORE backend request failed.');
 }
 
+export function backendResponseError(status: number, body: unknown, endpoint = '/api'): Error {
+  const record = body && typeof body === 'object' ? body as { message?: unknown } : {};
+  const message = typeof record.message === 'string' ? record.message : '';
+  if (status === 401) return new Error(message || 'Your session has expired. Please sign in again.');
+  if (status === 403) return new Error(message || 'You are not authorized to perform this action.');
+  if (status === 419) return new Error('The CSRF session expired. Refresh the page and try again.');
+  if (status === 422) return new Error(message || 'Please correct the highlighted validation errors.');
+  if (status === 500) return new Error('The EDUCORE backend failed while processing this request. Check Laravel logs.');
+  if (status === 503) return new Error('The EDUCORE backend or database is temporarily unavailable. Try again shortly.');
+  return new Error(message || `Request to ${endpoint} failed (HTTP ${status}).`);
+}
+
 export async function fetchBackend(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
   try {
     return await fetch(input, init);

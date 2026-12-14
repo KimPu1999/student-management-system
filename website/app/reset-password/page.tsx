@@ -9,7 +9,7 @@ export default function ResetPassword() {
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   async function submit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault(); const form = event.currentTarget; if (!(form instanceof HTMLFormElement)) return; setBusy(true); setMessage(''); setError('');
+    event.preventDefault(); const form = event.currentTarget; if (!(form instanceof HTMLFormElement)) return; if (busy) return; setBusy(true); setMessage(''); setError('');
     try {
       const values = Object.fromEntries(new FormData(form));
       const token = new URLSearchParams(window.location.search).get('token') || '';

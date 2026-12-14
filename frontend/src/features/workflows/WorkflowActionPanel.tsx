@@ -1,6 +1,6 @@
 import React, { FormEvent, useMemo, useState } from 'react';
 import { formDataToObject } from '../../lib/formData';
-import { ensureCsrf, fetchBackend } from '../../lib/network';
+import { backendConnectionError, backendResponseError, ensureCsrf, fetchBackend } from '../../lib/network';
 
 type FieldType = 'text' | 'number' | 'date' | 'textarea' | 'checkbox';
 type WorkflowField = { name: string; label: string; type?: FieldType; required?: boolean; placeholder?: string };
@@ -34,12 +34,15 @@ async function submitWorkflow(endpoint: string, tenantId: string, form: HTMLForm
   });
   form.querySelectorAll<HTMLInputElement>('input[type="checkbox"]').forEach((input) => { payload[input.name] = input.checked; });
   const headers = new Headers({ Accept: 'application/json', 'Content-Type': 'application/json', 'X-Tenant-Id': tenantId });
-  await ensureCsrf(headers);
-  const response = await fetchBackend(endpoint, { method: 'POST', credentials: 'include', headers, body: JSON.stringify(payload) });
+  let response: Response;
+  try {
+    await ensureCsrf(headers);
+    response = await fetchBackend(endpoint, { method: 'POST', credentials: 'include', headers, body: JSON.stringify(payload) });
+  } catch (error) { throw backendConnectionError(error, endpoint); }
   const body = await response.json().catch(() => ({}));
   if (!response.ok) {
     const validation = body.errors && typeof body.errors === 'object' ? Object.values(body.errors as Record<string, unknown>).flat().filter((item): item is string => typeof item === 'string').join(' ') : '';
-    throw new Error(validation || body.message || `Workflow failed (${response.status})`);
+    throw validation ? new Error(validation) : backendResponseError(response.status, body, endpoint);
   }
   return body.message || 'Workflow completed successfully.';
 }
@@ -49,10 +52,10 @@ export function WorkflowActionPanel({ module, tenantId, readOnly, onComplete }: 
   const [busy, setBusy] = useState(''); const [error, setError] = useState(''); const [success, setSuccess] = useState('');
   if (!actions.length || readOnly) return null;
   async function submit(event: FormEvent<HTMLFormElement>, action: WorkflowDefinition) {
-    event.preventDefault(); const form = event.currentTarget; if (!(form instanceof HTMLFormElement)) return; setBusy(action.key); setError(''); setSuccess('');
+    event.preventDefault(); const form = event.currentTarget; if (!(form instanceof HTMLFormElement)) return; if (busy) return; setBusy(action.key); setError(''); setSuccess('');
     try { const message = await submitWorkflow(action.endpoint, tenantId, form); setSuccess(message); form.reset(); onComplete(); }
     catch (reason) { setError(reason instanceof Error ? reason.message : 'The workflow could not be completed.'); }
     finally { setBusy(''); }
   }
-  return <section className="workflow-panel" aria-label="Business workflows"><div className="panel-head"><div><h2>Business workflows</h2><span className="muted">Transactional actions connected to Laravel</span></div><span className="badge success">Authorized</span></div>{error && <div className="error" role="alert">{error}</div>}{success && <div className="success-message" role="status">{success}</div>}<div className="workflow-grid">{actions.map((action) => <details className="workflow-card" key={action.key}><summary>{action.title}</summary><p>{action.description}</p><form onSubmit={(event) => void submit(event, action)}>{action.fields.map((item) => <label key={item.name}>{item.label}{item.required && <span className="required-mark"> *</span>}{item.type === 'textarea' ? <textarea name={item.name} required={item.required} placeholder={item.placeholder} rows={3} /> : <input name={item.name} type={item.type === 'checkbox' ? 'checkbox' : item.type || 'text'} required={item.required} placeholder={item.placeholder} />}</label>)}<button className="primary" disabled={busy === action.key}>{busy === action.key ? 'Saving…' : 'Run workflow'}</button></form></details>)}</div></section>;
+  return <section className="workflow-panel" aria-label="Business workflows"><div className="panel-head"><div><h2>Business workflows</h2><span className="muted">Transactional actions connected to Laravel</span></div><span className="badge success">Authorized</span></div>{error && <div className="error" role="alert">{error}</div>}{success && <div className="success-message" role="status">{success}</div>}<div className="workflow-grid">{actions.map((action) => <details className="workflow-card" key={action.key}><summary>{action.title}</summary><p>{action.description}</p><form onSubmit={(event) => void submit(event, action)}>{action.fields.map((item) => <label key={item.name}>{item.label}{item.required && <span className="required-mark"> *</span>}{item.type === 'textarea' ? <textarea name={item.name} required={item.required} placeholder={item.placeholder} rows={3} /> : <input name={item.name} type={item.type === 'checkbox' ? 'checkbox' : item.type || 'text'} required={item.required} placeholder={item.placeholder} />}</label>)}<button type="submit" className="primary" disabled={busy === action.key}>{busy === action.key ? 'Saving…' : 'Run workflow'}</button></form></details>)}</div></section>;
 }

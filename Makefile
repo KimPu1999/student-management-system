@@ -1,4 +1,4 @@
-.PHONY: setup dev backend frontend website queue up down logs migrate seed test acceptance security-acceptance web-auth-acceptance lint build check status
+.PHONY: setup dev backend frontend website queue up down logs migrate seed test acceptance security-acceptance web-auth-acceptance lint build check status backup restore-verify
 setup:
 	@test -f .env || cp .env.example .env
 	@test -f backend/.env || cp backend/.env.example backend/.env
@@ -75,4 +75,8 @@ build:
 check: lint test
 status:
 	@if [ -f backend/vendor/autoload.php ]; then php backend/artisan about; else php backend/bin/console status; fi
+backup:
+	@deploy/scripts/backup-database.sh
+restore-verify:
+	@deploy/scripts/verify-backup-restore.sh
 

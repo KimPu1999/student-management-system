@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { ensureCsrf, fetchBackend } from '../../lib/network';
+import { backendConnectionError, backendResponseError, ensureCsrf, fetchBackend } from '../../lib/network';
 
 type AccountUser = { id: string; name: string; email: string; email_verified_at?: string | null; status?: string };
 type SecurityStatus = { email_verified: boolean; mfa_enabled: boolean; mfa_required: boolean; active_tokens: number; recovery_codes_remaining: number };
@@ -8,12 +8,13 @@ type LoginAttempt = { id: string; channel: string; succeeded: boolean; user_agen
 
 async function accountApi<T>(path: string, options: RequestInit = {}): Promise<T> {
   const headers = new Headers({ Accept: 'application/json', ...(options.headers || {}) });
-  if (options.method && !['GET', 'HEAD', 'OPTIONS'].includes(options.method.toUpperCase())) {
-    await ensureCsrf(headers);
-  }
-  const response = await fetchBackend(path, { ...options, credentials: 'include', headers });
+  let response: Response;
+  try {
+    if (options.method && !['GET', 'HEAD', 'OPTIONS'].includes(options.method.toUpperCase())) await ensureCsrf(headers);
+    response = await fetchBackend(path, { ...options, credentials: 'include', headers });
+  } catch (error) { throw backendConnectionError(error, path); }
   const body = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(body.message || `Request failed (${response.status})`);
+  if (!response.ok) throw backendResponseError(response.status, body, path);
   return body as T;
 }
 
@@ -50,7 +51,7 @@ export function AccountPage({ kind }: { kind: 'profile' | 'security' }) {
   useEffect(() => { void load(); }, [kind]);
 
   async function updateProfile(event: React.FormEvent<HTMLFormElement>) {
-    event.preventDefault(); const form = event.currentTarget; if (!(form instanceof HTMLFormElement)) return; setBusy(true); setMessage(''); setError('');
+    event.preventDefault(); const form = event.currentTarget; if (!(form instanceof HTMLFormElement)) return; if (busy) return; setBusy(true); setMessage(''); setError('');
     try {
       const result = await accountApi<{ data: { user: AccountUser }; message: string }>('/api/v1/auth/profile', { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(Object.fromEntries(new FormData(form))) });
       setUser(result.data.user); setMessage(result.message);
@@ -58,7 +59,7 @@ export function AccountPage({ kind }: { kind: 'profile' | 'security' }) {
   }
 
   async function updatePassword(event: React.FormEvent<HTMLFormElement>) {
-    event.preventDefault(); const form = event.currentTarget; if (!(form instanceof HTMLFormElement)) return; setBusy(true); setMessage(''); setError('');
+    event.preventDefault(); const form = event.currentTarget; if (!(form instanceof HTMLFormElement)) return; if (busy) return; setBusy(true); setMessage(''); setError('');
     try {
       const result = await accountApi<{ message: string }>('/api/v1/auth/password', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(Object.fromEntries(new FormData(form))) });
       form.reset(); setMessage(result.message); await load();
@@ -80,13 +81,13 @@ export function AccountPage({ kind }: { kind: 'profile' | 'security' }) {
   }
 
   async function confirmMfa(event: React.FormEvent<HTMLFormElement>) {
-    event.preventDefault(); const form = event.currentTarget; if (!(form instanceof HTMLFormElement)) return; setBusy(true); setMessage(''); setError('');
+    event.preventDefault(); const form = event.currentTarget; if (!(form instanceof HTMLFormElement)) return; if (busy) return; setBusy(true); setMessage(''); setError('');
     try { const result = await accountApi<{ message: string }>('/api/v1/auth/mfa/confirm', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(Object.fromEntries(new FormData(form))) }); setMessage(result.message); setMfaSetup(null); await load(); }
     catch (reason) { setError(reason instanceof Error ? reason.message : 'Unable to confirm MFA.'); } finally { setBusy(false); }
   }
 
   async function disableMfa(event: React.FormEvent<HTMLFormElement>) {
-    event.preventDefault(); const form = event.currentTarget; if (!(form instanceof HTMLFormElement)) return; setBusy(true); setMessage(''); setError('');
+    event.preventDefault(); const form = event.currentTarget; if (!(form instanceof HTMLFormElement)) return; if (busy) return; setBusy(true); setMessage(''); setError('');
     try { const result = await accountApi<{ message: string }>('/api/v1/auth/mfa/disable', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(Object.fromEntries(new FormData(form))) }); setMessage(result.message); form.reset(); await load(); }
     catch (reason) { setError(reason instanceof Error ? reason.message : 'Unable to disable MFA.'); } finally { setBusy(false); }
   }
@@ -102,11 +103,11 @@ export function AccountPage({ kind }: { kind: 'profile' | 'security' }) {
     <div className="page-head"><div><p className="eyebrow">ACCOUNT</p><h1>{kind === 'profile' ? 'Profile' : 'Security'}</h1><p className="subtitle">Manage the authenticated administrator account and active sessions.</p></div><span className="badge success">{user.email}</span></div>
     <ErrorMessage message={error} />{message && <div className="success-message" role="status">{message}</div>}
     {kind === 'profile' ? <div className="dashboard-columns">
-      <form className="panel account-form" onSubmit={updateProfile}><div className="panel-head"><h2>Profile details</h2><span className="muted">{user.email_verified_at ? 'Verified email' : 'Verification required'}</span></div><label>Name<input name="name" defaultValue={user.name} required maxLength={160} /></label><label>Email address<input name="email" type="email" defaultValue={user.email} required /></label>{!user.email_verified_at && <div className="verification-callout"><strong>Verify your email address</strong><span>Verification is required before the next sign-in.</span><button type="button" className="secondary" onClick={() => void resendVerification()} disabled={busy}>Send verification email</button></div>}<button className="primary" disabled={busy}>Save profile</button></form>
-      <form className="panel account-form" onSubmit={updatePassword}><div className="panel-head"><h2>Password</h2><span className="muted">8–12 characters</span></div><label>Current password<input name="current_password" type="password" required /></label><label>New password<input name="password" type="password" minLength={8} maxLength={12} required /></label><label>Confirm new password<input name="password_confirmation" type="password" minLength={8} maxLength={12} required /></label><button className="primary" disabled={busy}>Update password</button></form>
+      <form className="panel account-form" onSubmit={updateProfile}><div className="panel-head"><h2>Profile details</h2><span className="muted">{user.email_verified_at ? 'Verified email' : 'Verification required'}</span></div><label>Name<input name="name" defaultValue={user.name} required maxLength={160} /></label><label>Email address<input name="email" type="email" defaultValue={user.email} required /></label>{!user.email_verified_at && <div className="verification-callout"><strong>Verify your email address</strong><span>Verification is required before the next sign-in.</span><button type="button" className="secondary" onClick={() => void resendVerification()} disabled={busy}>Send verification email</button></div>}<button type="submit" className="primary" disabled={busy}>Save profile</button></form>
+      <form className="panel account-form" onSubmit={updatePassword}><div className="panel-head"><h2>Password</h2><span className="muted">8–12 characters</span></div><label>Current password<input name="current_password" type="password" required /></label><label>New password<input name="password" type="password" minLength={8} maxLength={12} required /></label><label>Confirm new password<input name="password_confirmation" type="password" minLength={8} maxLength={12} required /></label><button type="submit" className="primary" disabled={busy}>Update password</button></form>
     </div> : <>
       {security && <div className="metric-grid"><article className="metric-card"><div><span className="muted">Email verification</span><strong>{security.email_verified ? 'Verified' : 'Required'}</strong></div></article><article className="metric-card"><div><span className="muted">MFA</span><strong>{security.mfa_enabled ? 'Enabled' : 'Disabled'}</strong></div></article><article className="metric-card"><div><span className="muted">Active sessions</span><strong>{security.active_tokens}</strong></div></article><article className="metric-card"><div><span className="muted">Recovery codes</span><strong>{security.recovery_codes_remaining}</strong></div></article></div>}
-      <div className="dashboard-columns"><article className="panel account-form"><div className="panel-head"><h2>Multi-factor authentication</h2><span className="muted">TOTP authenticator</span></div>{security?.mfa_enabled ? <form onSubmit={disableMfa}><p>MFA is protecting this account. Enter a current authenticator code to disable it.</p><label>Authenticator code<input name="code" inputMode="numeric" pattern="[0-9]{6}" maxLength={6} required /></label><button className="secondary" disabled={busy}>Disable MFA</button></form> : mfaSetup ? <form onSubmit={confirmMfa}><p>Enter this secret in an authenticator app, then confirm a six-digit code.</p><code className="security-secret">{mfaSetup.secret}</code><p className="muted">Recovery codes: {mfaSetup.recovery_codes.join(' · ')}</p><label>Authenticator code<input name="code" inputMode="numeric" pattern="[0-9]{6}" maxLength={6} required /></label><button className="primary" disabled={busy}>Confirm MFA</button></form> : <><p>MFA is currently disabled for this account.</p><button className="primary" onClick={startMfa} disabled={busy}>Set up MFA</button></>}</article><article className="panel"><div className="panel-head"><h2>Active sessions</h2><span className="muted">Revoke individual tokens</span></div>{sessions.length ? <div className="activity-list">{sessions.map((session) => <div className="activity-row" key={session.id}><div><strong>{session.name}</strong><small>Created {session.created_at || 'unknown'}</small></div><button className="link danger" onClick={() => void revokeSession(session.id)}>Revoke</button></div>)}</div> : <div className="empty-inline">No active token sessions.</div>}</article></div>
+      <div className="dashboard-columns"><article className="panel account-form"><div className="panel-head"><h2>Multi-factor authentication</h2><span className="muted">TOTP authenticator</span></div>{security?.mfa_enabled ? <form onSubmit={disableMfa}><p>MFA is protecting this account. Enter a current authenticator code to disable it.</p><label>Authenticator code<input name="code" inputMode="numeric" pattern="[0-9]{6}" maxLength={6} required /></label><button type="submit" className="secondary" disabled={busy}>Disable MFA</button></form> : mfaSetup ? <form onSubmit={confirmMfa}><p>Enter this secret in an authenticator app, then confirm a six-digit code.</p><code className="security-secret">{mfaSetup.secret}</code><p className="muted">Recovery codes: {mfaSetup.recovery_codes.join(' · ')}</p><label>Authenticator code<input name="code" inputMode="numeric" pattern="[0-9]{6}" maxLength={6} required /></label><button type="submit" className="primary" disabled={busy}>Confirm MFA</button></form> : <><p>MFA is currently disabled for this account.</p><button type="button" className="primary" onClick={startMfa} disabled={busy}>Set up MFA</button></>}</article><article className="panel"><div className="panel-head"><h2>Active sessions</h2><span className="muted">Revoke individual tokens</span></div>{sessions.length ? <div className="activity-list">{sessions.map((session) => <div className="activity-row" key={session.id}><div><strong>{session.name}</strong><small>Created {session.created_at || 'unknown'}</small></div><button type="button" className="link danger" onClick={() => void revokeSession(session.id)}>Revoke</button></div>)}</div> : <div className="empty-inline">No active token sessions.</div>}</article></div>
       <article className="panel"><div className="panel-head"><h2>Login history</h2><span className="muted">Last 25 attempts</span></div>{history.length ? <div className="activity-list">{history.map((attempt) => <div className="activity-row" key={attempt.id}><div><strong>{attempt.succeeded ? 'Successful login' : 'Failed login'}</strong><small>{attempt.channel} · {attempt.user_agent || 'Unknown client'}</small></div><b>{attempt.created_at || ''}</b></div>)}</div> : <div className="empty-inline">No login history is available.</div>}</article>
     </>}
   </section>;
