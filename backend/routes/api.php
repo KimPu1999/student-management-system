@@ -9,6 +9,7 @@ use App\Http\Controllers\Api\AnalyticsController;
 use App\Http\Controllers\Api\PublicController;
 use App\Http\Controllers\Api\ModuleController;
 use App\Http\Controllers\Api\WorkflowController;
+use App\Http\Controllers\Api\PlatformController;
 use App\Http\Middleware\ResolveTenant;
 use App\Http\Middleware\AuthorizeTenantAction;
 
@@ -34,6 +35,13 @@ Route::prefix('v1')->group(function (): void {
     Route::middleware('auth:sanctum')->post('/auth/mfa/confirm', [AuthController::class, 'mfaConfirm']);
     Route::middleware('auth:sanctum')->post('/auth/mfa/disable', [AuthController::class, 'mfaDisable']);
     Route::post('/auth/mfa/verify', [AuthController::class, 'mfaVerify'])->middleware('throttle:login');
+
+    Route::middleware(['auth:sanctum', 'platform.admin'])->prefix('platform')->group(function (): void {
+        Route::get('/overview', [PlatformController::class, 'overview']);
+        Route::get('/modules', [PlatformController::class, 'catalog']);
+        Route::get('/tenants', [PlatformController::class, 'tenants']);
+        Route::post('/tenants', [PlatformController::class, 'storeTenant']);
+    });
 
     Route::middleware(['auth:sanctum', ResolveTenant::class, AuthorizeTenantAction::class])->group(function (): void {
         Route::get('/dashboard/overview', [DashboardController::class, 'overview']);

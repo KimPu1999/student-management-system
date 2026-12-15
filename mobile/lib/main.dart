@@ -13,8 +13,8 @@ final storageProvider = Provider<FlutterSecureStorage>((ref) => const FlutterSec
 final sessionProvider = StateNotifierProvider<SessionController, MobileSession?>((ref) => SessionController(ref.read(apiProvider), ref.read(storageProvider)));
 
 class Workspace {
-  final String id; final String name; final List<String> roles;
-  const Workspace({required this.id, required this.name, this.roles = const []});
+  final String id; final String name; final List<String> roles; final bool platform;
+  const Workspace({required this.id, required this.name, this.roles = const [], this.platform = false});
 }
 
 class MobileSession {
@@ -68,10 +68,12 @@ class SessionController extends StateNotifier<MobileSession?> {
       final data = me.data['data'] as Map<String, dynamic>;
       final user = (data['user'] as Map<String, dynamic>?) ?? const <String, dynamic>{};
       final memberships = (data['memberships'] as List<dynamic>? ?? []).map((raw) { final item = raw as Map<String, dynamic>; return Workspace(id: item['id'] as String, name: item['name'] as String, roles: (item['roles'] as List<dynamic>? ?? []).map((role) => role.toString()).toList()); }).toList();
+      final isPlatformAdmin = data['is_platform_admin'] == true;
+      final workspaces = <Workspace>[if (isPlatformAdmin) const Workspace(id: 'platform', name: 'Platform administration', roles: ['platform-super-admin'], platform: true), ...memberships];
       final selected = await storage.read(key: 'tenant_id');
-      final selectedWorkspace = selected != null && memberships.any((workspace) => workspace.id == selected) ? selected : null;
+      final selectedWorkspace = selected != null && workspaces.any((workspace) => workspace.id == selected) ? selected : null;
       if (selected != null && selectedWorkspace == null) await storage.delete(key: 'tenant_id');
-      state = MobileSession(token: token, name: (user['name'] as String?) ?? 'EDUCORE user', email: (user['email'] as String?) ?? '', workspaces: memberships, workspaceId: selectedWorkspace, expiresAt: expiresAt);
+      state = MobileSession(token: token, name: (user['name'] as String?) ?? 'EDUCORE user', email: (user['email'] as String?) ?? '', workspaces: workspaces, workspaceId: selectedWorkspace, expiresAt: expiresAt);
     } catch (error) {
       await _clearLocalSession();
       rethrow;
@@ -101,6 +103,7 @@ final routerProvider = Provider<GoRouter>((ref) => GoRouter(
     GoRoute(path: '/login', builder: (_, __) => const LoginPage()),
     GoRoute(path: '/mfa', builder: (_, state) { final challengeId = state.extra?.toString() ?? ''; return challengeId.isEmpty ? const LoginPage() : MfaPage(challengeId: challengeId); }),
     GoRoute(path: '/workspace-selection', builder: (_, __) => const WorkspaceSelectionPage()),
+    GoRoute(path: '/platform/home', builder: (_, __) => const PlatformHomePage()),
     GoRoute(path: '/student/home', builder: (_, __) => const StudentHomePage()),
     GoRoute(path: '/teacher/home', builder: (_, __) => const PortalHomePage(role: 'Teacher')),
     GoRoute(path: '/guardian/home', builder: (_, __) => const PortalHomePage(role: 'Guardian')),
@@ -167,7 +170,24 @@ class _MfaPageState extends ConsumerState<MfaPage> {
 class WorkspaceSelectionPage extends ConsumerWidget {
   const WorkspaceSelectionPage({super.key});
   @override
-  Widget build(BuildContext context, WidgetRef ref) { final session = ref.watch(sessionProvider); final workspaces = session?.workspaces ?? []; const routes = {'student': '/student/home', 'teacher': '/teacher/home', 'guardian': '/guardian/home'}; const roleAliases = {'student': {'student', 'learner', 'student-portal'}, 'teacher': {'teacher', 'teacher-portal', 'staff', 'employee'}, 'guardian': {'guardian', 'parent', 'guardian-portal'}}; return Scaffold(appBar: AppBar(title: const Text('Choose workspace'), actions: [IconButton(onPressed: () async { await ref.read(sessionProvider.notifier).logout(); if (context.mounted) context.go('/login'); }, icon: const Icon(Icons.logout))]), body: workspaces.isEmpty ? const Center(child: Text('No authorized school workspace is available.')) : ListView(padding: const EdgeInsets.all(20), children: workspaces.map((workspace) { final assignedRoles = workspace.roles.map((role) => role.toLowerCase()).toSet(); final available = routes.keys.where((role) => assignedRoles.intersection(roleAliases[role]!).isNotEmpty).toList(); return Card(child: Column(children: [ListTile(title: Text(workspace.name), subtitle: Text(workspace.roles.isEmpty ? 'No portal role is assigned' : workspace.roles.join(', '))), ...available.map((role) => ListTile(title: Text('Open ${role[0].toUpperCase()}${role.substring(1)} portal'), trailing: const Icon(Icons.chevron_right), onTap: () async { await ref.read(sessionProvider.notifier).selectWorkspace(workspace); if (context.mounted) context.go(routes[role]!); }))])); }).toList()); }
+  Widget build(BuildContext context, WidgetRef ref) { final session = ref.watch(sessionProvider); final workspaces = session?.workspaces ?? []; const routes = {'student': '/student/home', 'teacher': '/teacher/home', 'guardian': '/guardian/home'}; const roleAliases = {'student': {'student', 'learner', 'student-portal'}, 'teacher': {'teacher', 'teacher-portal', 'staff', 'employee'}, 'guardian': {'guardian', 'parent', 'guardian-portal'}}; return Scaffold(appBar: AppBar(title: const Text('Choose workspace'), actions: [IconButton(onPressed: () async { await ref.read(sessionProvider.notifier).logout(); if (context.mounted) context.go('/login'); }, icon: const Icon(Icons.logout))]), body: workspaces.isEmpty ? const Center(child: Text('No authorized school workspace is available.')) : ListView(padding: const EdgeInsets.all(20), children: workspaces.map((workspace) { final assignedRoles = workspace.roles.map((role) => role.toLowerCase()).toSet(); final available = routes.keys.where((role) => assignedRoles.intersection(roleAliases[role]!).isNotEmpty).toList(); return Card(child: Column(children: [ListTile(title: Text(workspace.name), subtitle: Text(workspace.platform ? 'Platform administration' : workspace.roles.isEmpty ? 'No portal role is assigned' : workspace.roles.join(', '))), if (workspace.platform) ListTile(title: const Text('Open platform administration'), trailing: const Icon(Icons.chevron_right), onTap: () async { await ref.read(sessionProvider.notifier).selectWorkspace(workspace); if (context.mounted) context.go('/platform/home'); }), ...available.map((role) => ListTile(title: Text('Open ${role[0].toUpperCase()}${role.substring(1)} portal'), trailing: const Icon(Icons.chevron_right), onTap: () async { await ref.read(sessionProvider.notifier).selectWorkspace(workspace); if (context.mounted) context.go(routes[role]!); }))])); }).toList()); }
+}
+
+class PlatformHomePage extends ConsumerWidget {
+  const PlatformHomePage({super.key});
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final session = ref.watch(sessionProvider);
+    if (session == null || session.workspaceId != 'platform') return const Scaffold(body: Center(child: Text('Choose platform administration first.')));
+    final future = ref.read(apiProvider).get('/api/v1/platform/overview', options: Options(headers: {'Authorization': 'Bearer ${session.token}'}));
+    return Scaffold(appBar: AppBar(title: const Text('Platform administration'), actions: [IconButton(onPressed: () async { await ref.read(sessionProvider.notifier).logout(); if (context.mounted) context.go('/login'); }, icon: const Icon(Icons.logout))]), body: FutureBuilder<Response<dynamic>>(future: future, builder: (context, snapshot) {
+      if (snapshot.connectionState == ConnectionState.waiting) return const Center(child: CircularProgressIndicator());
+      if (snapshot.hasError) return Center(child: Text('Platform data is unavailable.', style: TextStyle(color: Theme.of(context).colorScheme.error)));
+      final data = snapshot.data?.data?['data'] as Map<String, dynamic>? ?? {};
+      final metrics = {'Schools': data['tenants'], 'Users': data['users'], 'Students': data['students'], 'Teachers': data['teachers'], 'Branches': data['branches']};
+      return ListView(padding: const EdgeInsets.all(20), children: [Text('Welcome, ${session.name}', style: Theme.of(context).textTheme.headlineSmall), const SizedBox(height: 18), ...metrics.entries.map((entry) => Card(child: ListTile(title: Text(entry.key), trailing: Text('${entry.value ?? 0}')))), const SizedBox(height: 12), const Text('Create and manage school workspaces from the web administration console.')]);
+    });
+  }
 }
 
 class StudentHomePage extends StatelessWidget {

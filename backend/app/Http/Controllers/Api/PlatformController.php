@@ -1,0 +1,109 @@
+<?php
+
+namespace App\Http\Controllers\Api;
+
+use Illuminate\Http\JsonResponse;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
+use Illuminate\Support\Str;
+
+class PlatformController
+{
+    public function overview(): JsonResponse
+    {
+        $count = static function (string $table): int {
+            return Schema::hasTable($table) ? DB::table($table)->count() : 0;
+        };
+
+        return response()->json(['success' => true, 'data' => [
+            'scope' => 'platform',
+            'metrics' => [
+                'tenants' => $count('tenants'),
+                'active_tenants' => Schema::hasTable('tenants') ? DB::table('tenants')->where('status', 'active')->count() : 0,
+                'users' => $count('users'),
+                'students' => $count('students'),
+                'teachers' => Schema::hasTable('employees') ? DB::table('employees')->where('employee_classification', 'teacher')->count() : 0,
+                'branches' => $count('branches'),
+            ],
+            'recent_activity' => Schema::hasTable('audit_logs')
+                ? DB::table('audit_logs')->orderByDesc('created_at')->limit(20)->get(['id', 'action', 'subject_type', 'created_at'])
+                : collect(),
+        ]]);
+    }
+
+    public function catalog(Request $request): JsonResponse
+    {
+        $groups = collect(config('modules.groups', []))->map(function (array $group): array {
+            $group['items'] = collect($group['items'])->map(function (string $key): array {
+                $definition = config("modules.modules.{$key}", ['title' => $key]);
+                $table = $definition['table'] ?? null;
+                $hasTable = (bool) ($table && Schema::hasTable($table));
+                $columns = $hasTable ? $this->safeColumns($table, $definition['columns'] ?? []) : [];
+                $unavailable = ($definition['availability'] ?? 'available') === 'unavailable';
+                $available = !$unavailable && in_array($key, ['dashboard', 'analytics', 'tenants', 'schools'], true) && (($definition['kind'] ?? null) === 'dashboard' || ($definition['kind'] ?? null) === 'analytics' || ($hasTable && $columns !== []));
+                return [
+                    'key' => $key,
+                    'title' => $definition['title'] ?? $key,
+                    'href' => ($definition['kind'] ?? null) === 'dashboard' ? '#' : "#module/{$key}",
+                    'available' => $available,
+                    'read_only' => true,
+                    'can_manage' => false,
+                    'unavailable_reason' => $unavailable ? ($definition['unavailable_reason'] ?? 'This module is not configured.') : (!$available ? 'The configured database contract is not available.' : null),
+                    'scope' => 'platform',
+                ];
+            })->values()->all();
+            return $group;
+        })->values()->all();
+
+        return response()->json(['success' => true, 'data' => ['groups' => $groups, 'scope' => 'platform']]);
+    }
+
+    public function tenants(): JsonResponse
+    {
+        $rows = Schema::hasTable('tenants')
+            ? DB::table('tenants')->orderBy('name')->paginate(25)
+            : collect();
+        return response()->json(['success' => true, 'data' => ['rows' => $rows]]);
+    }
+
+    public function storeTenant(Request $request): JsonResponse
+    {
+        $data = $request->validate([
+            'name' => ['required', 'string', 'max:160'],
+            'slug' => ['nullable', 'string', 'max:100', 'regex:/^[a-z0-9]+(?:-[a-z0-9]+)*$/'],
+            'timezone' => ['nullable', 'timezone'],
+            'currency' => ['nullable', 'string', 'size:3'],
+            'school_type' => ['nullable', 'string', 'max:80'],
+            'country' => ['nullable', 'string', 'max:100'],
+            'branch_name' => ['nullable', 'string', 'max:160'],
+            'branch_code' => ['nullable', 'string', 'max:50'],
+        ]);
+        $slug = $data['slug'] ?? Str::slug($data['name']);
+        $branchCode = $data['branch_code'] ?? 'MAIN';
+        $userId = (string) $request->user()->getAuthIdentifier();
+        $tenant = DB::transaction(function () use ($data, $slug, $branchCode, $userId): object {
+            abort_if(DB::table('tenants')->where('slug', $slug)->exists(), 422, 'A workspace with this slug already exists.');
+            $tenantId = (string) Str::uuid();
+            DB::table('tenants')->insert(['id' => $tenantId, 'name' => $data['name'], 'slug' => $slug, 'status' => 'active', 'lifecycle_status' => 'active', 'timezone' => $data['timezone'] ?? config('app.timezone', 'Asia/Yangon'), 'currency' => strtoupper($data['currency'] ?? env('APP_CURRENCY', 'MMK')), 'created_at' => now(), 'updated_at' => now()]);
+            if (Schema::hasTable('tenant_profiles')) {
+                DB::table('tenant_profiles')->insert(['tenant_id' => $tenantId, 'legal_name' => $data['name'], 'school_type' => $data['school_type'] ?? null, 'country' => $data['country'] ?? null, 'updated_at' => now()]);
+            }
+            $branchId = (string) Str::uuid();
+            DB::table('branches')->insert(['id' => $branchId, 'tenant_id' => $tenantId, 'name' => $data['branch_name'] ?? 'Main Branch', 'code' => $branchCode, 'status' => 'active', 'created_at' => now(), 'updated_at' => now()]);
+            DB::table('tenant_memberships')->insert(['id' => (string) Str::uuid(), 'tenant_id' => $tenantId, 'user_id' => $userId, 'status' => 'active', 'created_at' => now(), 'updated_at' => now()]);
+            $roleId = (string) Str::uuid();
+            DB::table('roles')->insert(['id' => $roleId, 'tenant_id' => $tenantId, 'name' => 'School Administrator', 'slug' => 'school-administrator', 'platform' => false, 'code' => 'SCHOOL_ADMINISTRATOR', 'description' => 'Administrator for one school workspace.', 'scope_type' => 'tenant', 'protected' => true, 'status' => 'active', 'created_by' => $userId]);
+            $permissionIds = DB::table('permissions')->where('implemented', true)->where(function ($query): void { $query->where('module', '<>', 'platform')->orWhereRaw('? = ANY(allowed_scopes)', ['tenant']); })->pluck('id')->all();
+            foreach ($permissionIds as $permissionId) DB::table('role_permissions')->insertOrIgnore(['role_id' => $roleId, 'permission_id' => $permissionId]);
+            DB::table('user_role_assignments')->insert(['user_id' => $userId, 'role_id' => $roleId, 'tenant_id' => $tenantId, 'branch_id' => $branchId, 'status' => 'active', 'assigned_by' => $userId]);
+            return DB::table('tenants')->where('id', $tenantId)->first();
+        });
+        return response()->json(['success' => true, 'message' => 'School workspace created.', 'data' => ['tenant' => $tenant]], 201);
+    }
+
+    private function safeColumns(string $table, array $configured): array
+    {
+        return array_values(array_filter($configured, fn (string $column): bool => Schema::hasColumn($table, $column)));
+    }
+}

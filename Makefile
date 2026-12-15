@@ -43,6 +43,7 @@ acceptance:
 	@php backend/tests/persistence.php
 	@php backend/tests/admin-command.php
 	@php backend/tests/web-auth.php
+	@php backend/tests/platform-recovery.php
 web-auth-acceptance:
 	@php backend/tests/web-auth.php
 security-acceptance:
@@ -57,16 +58,20 @@ lint:
 	@php -l backend/app/Http/Controllers/Api/WorkflowController.php
 	@php -l backend/app/Http/Middleware/ResolveTenant.php
 	@php -l backend/app/Http/Middleware/AuthorizeTenantAction.php
+	@php -l backend/app/Http/Middleware/RequirePlatformAdmin.php
+	@php -l backend/app/Http/Controllers/Api/PlatformController.php
 	@php -l backend/database/migrations/2026_12_14_000009_scope_contact_messages.php
 	@php -l backend/database/migrations/2026_12_14_000010_create_student_portal_account_links.php
 	@php -l backend/database/migrations/2026_12_14_000011_add_personal_access_token_expiry.php
 	@php -l backend/database/migrations/2026_12_14_000012_create_user_invitations.php
 	@php -l backend/database/migrations/2026_12_14_000013_complete_user_invitation_columns.php
 	@php -l backend/database/migrations/2026_12_14_000014_add_user_invitation_updated_at.php
+	@php -l backend/database/migrations/2026_12_14_000015_allow_platform_role_assignments.php
 	@php -l backend/tests/workflow.php
 	@php -l backend/tests/persistence.php
 	@php -l backend/tests/admin-command.php
 	@php -l backend/tests/web-auth.php
+	@php -l backend/tests/platform-recovery.php
 build:
 	@npm run typecheck --prefix frontend
 	@npm run build --prefix frontend

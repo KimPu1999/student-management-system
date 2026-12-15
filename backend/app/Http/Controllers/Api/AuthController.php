@@ -207,6 +207,16 @@ class AuthController
     public function me(): JsonResponse
     {
         $user = request()->user();
+        $platformRoles = DB::table('user_role_assignments')
+            ->join('roles', 'roles.id', '=', 'user_role_assignments.role_id')
+            ->where('user_role_assignments.user_id', $user->getAuthIdentifier())
+            ->whereNull('user_role_assignments.tenant_id')
+            ->where('user_role_assignments.status', 'active')
+            ->where('roles.status', 'active')
+            ->where(function ($query): void {
+                $query->where('roles.platform', true)->orWhereIn('roles.slug', ['platform-super-admin', 'platform-super-administrator']);
+            })
+            ->pluck('roles.slug')->unique()->values();
         $membershipRows = \Illuminate\Support\Facades\DB::table('tenant_memberships')
             ->join('tenants', 'tenants.id', '=', 'tenant_memberships.tenant_id')
             ->leftJoin('user_role_assignments', function ($join): void {
@@ -225,7 +235,7 @@ class AuthController
             $membership = $rows->first();
             return ['id' => $membership->id, 'name' => $membership->name, 'slug' => $membership->slug, 'roles' => $rows->pluck('role_slug')->filter()->unique()->values()->all()];
         })->values();
-        return response()->json(['success' => true, 'data' => ['user' => $user, 'memberships' => $memberships]]);
+        return response()->json(['success' => true, 'data' => ['user' => $user, 'memberships' => $memberships, 'platform_roles' => $platformRoles, 'is_platform_admin' => $platformRoles->isNotEmpty()]]);
     }
 
     public function logout(): JsonResponse
