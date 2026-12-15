@@ -9,7 +9,7 @@ const websiteRoot = resolve(frontendRoot, '../website');
 function sourceFiles(root: string): string[] {
   const files: string[] = [];
   for (const entry of readdirSync(root)) {
-    if (entry === 'node_modules' || entry === '.next' || entry === 'dist') continue;
+    if (entry === 'node_modules' || entry === '.next' || entry === '.next-dev' || entry === 'dist') continue;
     const path = join(root, entry);
     if (statSync(path).isDirectory()) files.push(...sourceFiles(path));
     else if (/\.(tsx?|jsx?)$/.test(entry) && !entry.endsWith('.test.ts')) files.push(path);

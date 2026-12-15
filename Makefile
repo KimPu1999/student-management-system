@@ -67,6 +67,7 @@ lint:
 	@php -l backend/database/migrations/2026_12_14_000013_complete_user_invitation_columns.php
 	@php -l backend/database/migrations/2026_12_14_000014_add_user_invitation_updated_at.php
 	@php -l backend/database/migrations/2026_12_14_000015_allow_platform_role_assignments.php
+	@php -l backend/database/migrations/2026_12_15_000016_add_school_dashboard_permission.php
 	@php -l backend/tests/workflow.php
 	@php -l backend/tests/persistence.php
 	@php -l backend/tests/admin-command.php

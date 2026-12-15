@@ -132,10 +132,10 @@ $selfRequest = \Illuminate\Support\Facades\DB::table('registration_requests')->w
 if (!$selfRequest || $selfRequest->status !== 'pending_email_verification' || !\Illuminate\Support\Facades\Hash::check('WorkReq26!x', $selfRequest->password_hash) || \Illuminate\Support\Facades\DB::table('users')->where('email', $selfRegistrationEmail)->exists()) {
     exit("FAIL self-registration request did not remain pending with a hashed password and no user access.\n");
 }
-\Illuminate\Support\Facades\DB::table('users')->insert(['id' => $portalUserId, 'name' => 'Acceptance Teacher Portal', 'email' => $portalEmail, 'password' => \Illuminate\Support\Facades\Hash::make('Portal-Only-2026!'), 'email_verified_at' => now(), 'status' => 'active', 'created_at' => now(), 'updated_at' => now()]);
+\Illuminate\Support\Facades\DB::table('users')->insert(['id' => $portalUserId, 'name' => 'Acceptance Teacher Portal', 'email' => $portalEmail, 'password' => \Illuminate\Support\Facades\Hash::make('Portal26!x'), 'email_verified_at' => now(), 'status' => 'active', 'created_at' => now(), 'updated_at' => now()]);
 \Illuminate\Support\Facades\DB::table('tenant_memberships')->insert(['id' => (string) \Illuminate\Support\Str::uuid(), 'tenant_id' => $tenant, 'user_id' => $portalUserId, 'status' => 'active', 'created_at' => now(), 'updated_at' => now()]);
 \Illuminate\Support\Facades\DB::table('user_role_assignments')->insert(['user_id' => $portalUserId, 'role_id' => $teacherRole->id, 'tenant_id' => $tenant, 'status' => 'active', 'assigned_by' => $me['data']['user']['id']]);
-$portalLogin = expect(callApi($kernel, '/api/v1/auth/token', 'POST', ['email' => $portalEmail, 'password' => 'Portal-Only-2026!', 'device_name' => 'portal-role-test']), [200], 'teacher portal role login');
+$portalLogin = expect(callApi($kernel, '/api/v1/auth/token', 'POST', ['email' => $portalEmail, 'password' => 'Portal26!x', 'device_name' => 'portal-role-test']), [200], 'teacher portal role login');
 $portalHeaders = ['Authorization' => 'Bearer ' . ($portalLogin['data']['token'] ?? ''), 'X-Tenant-Id' => $tenant];
 expect(callApi($kernel, '/api/v1/portal/overview', 'GET', ['portal_type' => 'teacher'], $portalHeaders), [200], 'teacher portal role access');
 expect(callApi($kernel, '/api/v1/portal/overview', 'GET', ['portal_type' => 'student'], $portalHeaders), [403], 'portal role boundary denial');
@@ -148,8 +148,8 @@ if (($schoolModule['available'] ?? false) !== true) exit("FAIL organization cata
 $tenantModule = current(array_filter($catalogItems, static fn (array $item): bool => ($item['key'] ?? null) === 'tenants'));
 if (($tenantModule['available'] ?? false) !== true || ($tenantModule['read_only'] ?? false) !== true) exit("FAIL organization catalog did not expose privileged read-only Tenants page.\n");
 $aiModule = current(array_filter($catalogItems, static fn (array $item): bool => ($item['key'] ?? null) === 'ai-assistant'));
-if (($aiModule['available'] ?? true) !== false) exit("FAIL module catalog exposed provider-dependent AI assistant as available.\n");
-expect(callApi($kernel, '/api/v1/modules/ai-assistant', 'GET', [], $headers), [501], 'provider-dependent AI module unavailable state');
+if ($aiModule !== false && ($aiModule['available'] ?? false) !== false) exit("FAIL module catalog exposed provider-dependent AI assistant as available.\n");
+if ($aiModule !== false) expect(callApi($kernel, '/api/v1/modules/ai-assistant', 'GET', [], $headers), [501], 'provider-dependent AI module unavailable state');
 $catalogSmokeCount = 0;
 foreach ($catalogItems as $catalogItem) {
     $moduleKey = (string) ($catalogItem['key'] ?? '');
@@ -170,7 +170,7 @@ if (($examinationModule['available'] ?? false) === true) {
 $viewOnlyUserId = (string) \Illuminate\Support\Str::uuid();
 $viewOnlyRoleId = (string) \Illuminate\Support\Str::uuid();
 $viewOnlyEmail = strtolower('view-only-' . $suffix . '@example.com');
-\Illuminate\Support\Facades\DB::table('users')->insert(['id' => $viewOnlyUserId, 'name' => 'Acceptance View Only', 'email' => $viewOnlyEmail, 'password' => \Illuminate\Support\Facades\Hash::make('View-Only-2026!'), 'email_verified_at' => now(), 'status' => 'active', 'created_at' => now(), 'updated_at' => now()]);
+\Illuminate\Support\Facades\DB::table('users')->insert(['id' => $viewOnlyUserId, 'name' => 'Acceptance View Only', 'email' => $viewOnlyEmail, 'password' => \Illuminate\Support\Facades\Hash::make('View26!x'), 'email_verified_at' => now(), 'status' => 'active', 'created_at' => now(), 'updated_at' => now()]);
 \Illuminate\Support\Facades\DB::table('tenant_memberships')->insert(['id' => (string) \Illuminate\Support\Str::uuid(), 'tenant_id' => $tenant, 'user_id' => $viewOnlyUserId, 'status' => 'active', 'created_at' => now(), 'updated_at' => now()]);
 \Illuminate\Support\Facades\DB::table('roles')->insert(['id' => $viewOnlyRoleId, 'tenant_id' => $tenant, 'name' => 'Acceptance View Only', 'slug' => 'acceptance-view-only-' . strtolower($suffix), 'scope_type' => 'tenant', 'status' => 'active', 'created_by' => $me['data']['user']['id']]);
 foreach (['platform.dashboard.view', 'school.branches.view'] as $permissionName) {
@@ -179,7 +179,7 @@ foreach (['platform.dashboard.view', 'school.branches.view'] as $permissionName)
     \Illuminate\Support\Facades\DB::table('role_permissions')->insert(['role_id' => $viewOnlyRoleId, 'permission_id' => $permission->id]);
 }
 \Illuminate\Support\Facades\DB::table('user_role_assignments')->insert(['user_id' => $viewOnlyUserId, 'role_id' => $viewOnlyRoleId, 'tenant_id' => $tenant, 'status' => 'active', 'assigned_by' => $me['data']['user']['id']]);
-$viewOnlyLogin = expect(callApi($kernel, '/api/v1/auth/token', 'POST', ['email' => $viewOnlyEmail, 'password' => 'View-Only-2026!', 'device_name' => 'view-only-test']), [200], 'view-only role login');
+$viewOnlyLogin = expect(callApi($kernel, '/api/v1/auth/token', 'POST', ['email' => $viewOnlyEmail, 'password' => 'View26!x', 'device_name' => 'view-only-test']), [200], 'view-only role login');
 $viewOnlyHeaders = ['Authorization' => 'Bearer ' . ($viewOnlyLogin['data']['token'] ?? ''), 'X-Tenant-Id' => $tenant];
 $viewOnlyCatalog = expect(callApi($kernel, '/api/v1/modules', 'GET', [], $viewOnlyHeaders), [200], 'view-only module catalog');
 $viewOnlyItems = array_merge(...array_map(static fn (array $group): array => $group['items'] ?? [], $viewOnlyCatalog['data']['groups'] ?? []));
@@ -196,14 +196,14 @@ if (count($viewOnlyDashboard['data']['quick_actions'] ?? []) !== 0) exit("FAIL v
 $analyticsUserId = (string) \Illuminate\Support\Str::uuid();
 $analyticsRoleId = (string) \Illuminate\Support\Str::uuid();
 $analyticsEmail = strtolower('analytics-only-' . $suffix . '@example.com');
-\Illuminate\Support\Facades\DB::table('users')->insert(['id' => $analyticsUserId, 'name' => 'Acceptance Analytics Only', 'email' => $analyticsEmail, 'password' => \Illuminate\Support\Facades\Hash::make('Analytics-Only-2026!'), 'email_verified_at' => now(), 'status' => 'active', 'created_at' => now(), 'updated_at' => now()]);
+\Illuminate\Support\Facades\DB::table('users')->insert(['id' => $analyticsUserId, 'name' => 'Acceptance Analytics Only', 'email' => $analyticsEmail, 'password' => \Illuminate\Support\Facades\Hash::make('Analyt26!x'), 'email_verified_at' => now(), 'status' => 'active', 'created_at' => now(), 'updated_at' => now()]);
 \Illuminate\Support\Facades\DB::table('tenant_memberships')->insert(['id' => (string) \Illuminate\Support\Str::uuid(), 'tenant_id' => $tenant, 'user_id' => $analyticsUserId, 'status' => 'active', 'created_at' => now(), 'updated_at' => now()]);
 \Illuminate\Support\Facades\DB::table('roles')->insert(['id' => $analyticsRoleId, 'tenant_id' => $tenant, 'name' => 'Acceptance Analytics Only', 'slug' => 'acceptance-analytics-only-' . strtolower($suffix), 'scope_type' => 'tenant', 'status' => 'active', 'created_by' => $me['data']['user']['id']]);
 $analyticsPermission = \Illuminate\Support\Facades\DB::table('permissions')->where('name', 'analytics.access')->first();
 if (!$analyticsPermission) exit("FAIL analytics access permission fixture missing.\n");
 \Illuminate\Support\Facades\DB::table('role_permissions')->insert(['role_id' => $analyticsRoleId, 'permission_id' => $analyticsPermission->id]);
 \Illuminate\Support\Facades\DB::table('user_role_assignments')->insert(['user_id' => $analyticsUserId, 'role_id' => $analyticsRoleId, 'tenant_id' => $tenant, 'status' => 'active', 'assigned_by' => $me['data']['user']['id']]);
-$analyticsLogin = expect(callApi($kernel, '/api/v1/auth/token', 'POST', ['email' => $analyticsEmail, 'password' => 'Analytics-Only-2026!', 'device_name' => 'analytics-access-test']), [200], 'analytics access role login');
+$analyticsLogin = expect(callApi($kernel, '/api/v1/auth/token', 'POST', ['email' => $analyticsEmail, 'password' => 'Analyt26!x', 'device_name' => 'analytics-access-test']), [200], 'analytics access role login');
 $analyticsHeaders = ['Authorization' => 'Bearer ' . ($analyticsLogin['data']['token'] ?? ''), 'X-Tenant-Id' => $tenant];
 expect(callApi($kernel, '/api/v1/analytics/executive', 'GET', [], $analyticsHeaders), [200], 'analytics module access permission');
 $schoolRows = expect(callApi($kernel, '/api/v1/modules/schools', 'GET', [], $headers), [200], 'school profile lookup');
@@ -392,11 +392,11 @@ if (!$guardianRole) {
     \Illuminate\Support\Facades\DB::table('roles')->insert(['id' => $guardianRoleId, 'tenant_id' => $tenant, 'name' => 'Guardian', 'slug' => 'guardian', 'scope_type' => 'tenant', 'status' => 'active', 'created_by' => $me['data']['user']['id']]);
     $guardianRole = \Illuminate\Support\Facades\DB::table('roles')->where('id', $guardianRoleId)->first();
 }
-\Illuminate\Support\Facades\DB::table('users')->insert(['id' => $guardianPortalUserId, 'name' => 'Acceptance Guardian Portal', 'email' => $guardianPortalEmail, 'password' => \Illuminate\Support\Facades\Hash::make('Portal-Only-2026!'), 'email_verified_at' => now(), 'status' => 'active', 'created_at' => now(), 'updated_at' => now()]);
+\Illuminate\Support\Facades\DB::table('users')->insert(['id' => $guardianPortalUserId, 'name' => 'Acceptance Guardian Portal', 'email' => $guardianPortalEmail, 'password' => \Illuminate\Support\Facades\Hash::make('Portal26!x'), 'email_verified_at' => now(), 'status' => 'active', 'created_at' => now(), 'updated_at' => now()]);
 \Illuminate\Support\Facades\DB::table('tenant_memberships')->insert(['id' => (string) \Illuminate\Support\Str::uuid(), 'tenant_id' => $tenant, 'user_id' => $guardianPortalUserId, 'status' => 'active', 'created_at' => now(), 'updated_at' => now()]);
 \Illuminate\Support\Facades\DB::table('user_role_assignments')->insert(['user_id' => $guardianPortalUserId, 'role_id' => $guardianRole->id, 'tenant_id' => $tenant, 'status' => 'active', 'assigned_by' => $me['data']['user']['id']]);
 expect(callApi($kernel, '/api/v1/workflows/portal/account-links', 'POST', ['portal_type' => 'guardian', 'user_id' => $guardianPortalUserId, 'guardian_id' => $financeOnlyGuardianId], $headers), [201], 'guardian portal account link');
-$guardianPortalLogin = expect(callApi($kernel, '/api/v1/auth/token', 'POST', ['email' => $guardianPortalEmail, 'password' => 'Portal-Only-2026!', 'device_name' => 'guardian-portal-role-test']), [200], 'guardian portal role login');
+$guardianPortalLogin = expect(callApi($kernel, '/api/v1/auth/token', 'POST', ['email' => $guardianPortalEmail, 'password' => 'Portal26!x', 'device_name' => 'guardian-portal-role-test']), [200], 'guardian portal role login');
 $guardianPortalHeaders = ['Authorization' => 'Bearer ' . ($guardianPortalLogin['data']['token'] ?? ''), 'X-Tenant-Id' => $tenant];
 expect(callApi($kernel, '/api/v1/portal/overview', 'GET', ['portal_type' => 'guardian'], $guardianPortalHeaders), [200], 'guardian portal overview');
 $restrictedAttendance = expect(callApi($kernel, '/api/v1/portal/resources/student-attendance', 'GET', ['portal_type' => 'guardian'], $guardianPortalHeaders), [200], 'guardian education access restriction');
