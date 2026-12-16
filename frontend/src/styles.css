@@ -6,6 +6,9 @@
    sidebar in normal flow so its full navigation follows the page naturally. */
 html,body,#app{min-height:100%}body{overflow-x:hidden;overflow-y:auto}.app-shell{align-items:flex-start;min-height:100%}.sidebar{align-self:stretch;position:static;min-height:100vh}.nav-groups{overflow:visible}.topbar{position:sticky;top:0;z-index:4}
 
+/* Desktop navigation remains visible while the main document scrolls. */
+@media(min-width:701px){.sidebar{position:fixed;inset:0 auto 0 0;height:100vh;max-height:100vh;overflow:hidden;z-index:5}.sidebar .brand{flex:0 0 auto}.sidebar .nav-groups{flex:1 1 auto;min-height:0;overflow-x:hidden;overflow-y:auto}.sidebar .collapse-button{flex:0 0 auto;margin-top:12px}.workspace{margin-left:276px}.sidebar.collapsed + .workspace{margin-left:76px}}
+
 /* The mobile drawer is the one intentional exception: it is viewport-bound
    and its long menu remains reachable without affecting the page underneath. */
 @media(max-width:700px){.mobile-open .sidebar{max-height:100dvh;overflow-x:hidden;overflow-y:auto;overscroll-behavior:contain}}
