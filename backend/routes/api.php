@@ -39,6 +39,8 @@ Route::prefix('v1')->group(function (): void {
     Route::middleware(['auth:sanctum', 'platform.admin'])->prefix('platform')->group(function (): void {
         Route::get('/overview', [PlatformController::class, 'overview']);
         Route::get('/modules', [PlatformController::class, 'catalog']);
+        Route::get('/modules/{module}', [PlatformController::class, 'moduleIndex'])->where('module', '[a-z0-9-]+');
+        Route::get('/modules/{module}/export', [PlatformController::class, 'exportModule'])->where('module', '[a-z0-9-]+');
         Route::get('/tenants', [PlatformController::class, 'tenants']);
         Route::post('/tenants', [PlatformController::class, 'storeTenant']);
     });

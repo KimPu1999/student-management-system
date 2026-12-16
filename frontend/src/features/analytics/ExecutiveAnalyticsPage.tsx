@@ -35,9 +35,9 @@ function value(value: number | null | undefined): string { return value === null
 
 export function ExecutiveAnalyticsPage({ tenantId }: { tenantId: string }) {
   const [data, setData] = useState<AnalyticsData | null>(null); const [error, setError] = useState(''); const [busy, setBusy] = useState(false);
-  const load = () => { if (!tenantId) return; setBusy(true); setError(''); analyticsApi('/api/v1/analytics/executive', tenantId).then((result) => setData(result.data)).catch((reason) => setError(reason instanceof Error ? reason.message : 'Unable to load analytics.')).finally(() => setBusy(false)); };
+  const load = () => { if (!tenantId || tenantId === 'platform') return; setBusy(true); setError(''); analyticsApi('/api/v1/analytics/executive', tenantId).then((result) => setData(result.data)).catch((reason) => setError(reason instanceof Error ? reason.message : 'Unable to load analytics.')).finally(() => setBusy(false)); };
   useEffect(load, [tenantId]);
-  if (!tenantId) return <section className="content"><div className="empty-state"><h2>Select a workspace</h2><p>Choose an authorized school workspace before opening analytics.</p></div></section>;
+  if (!tenantId || tenantId === 'platform') return <section className="content"><div className="empty-state"><h2>Select a school workspace</h2><p>Analytics requires an authorized school workspace. Platform administration does not use a school tenant context.</p></div></section>;
   if (error) return <section className="content"><div className="error" role="alert">{error} <button type="button" className="link" onClick={load}>Try again</button></div></section>;
   if (!data) return <section className="content"><div className="loading-page">{busy ? 'Loading analytics…' : 'Loading analytics…'}</div></section>;
   const metrics = data.metrics;

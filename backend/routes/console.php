@@ -220,7 +220,7 @@ Artisan::command('educore:setup-local {email?} {--name=} {--password=} {--school
         if ($school === '') return;
         $slug = Str::slug($school); $tenant = DB::table('tenants')->where('slug', $slug)->first();
         if (!$tenant) { $tenantId = (string) Str::uuid(); DB::table('tenants')->insert(['id' => $tenantId, 'name' => $school, 'slug' => $slug, 'status' => 'active', 'lifecycle_status' => 'active', 'timezone' => config('app.timezone', 'Asia/Yangon'), 'currency' => env('APP_CURRENCY', 'MMK'), 'school_identifier' => $schoolCode ?: strtoupper(Str::substr(Str::replace('-', '', $slug), 0, 12)), 'created_at' => now(), 'updated_at' => now()]); $tenant = DB::table('tenants')->where('id', $tenantId)->first(); }
-        if (Schema::hasTable('tenant_profiles') && !DB::table('tenant_profiles')->where('tenant_id', $tenant->id)->exists()) DB::table('tenant_profiles')->insert(['tenant_id' => $tenant->id, 'legal_name' => $school, 'updated_at' => now()]);
+        if (Schema::hasTable('tenant_profiles')) DB::table('tenant_profiles')->upsert([['tenant_id' => $tenant->id, 'legal_name' => $school, 'updated_at' => now()]], ['tenant_id'], ['legal_name', 'updated_at']);
         $branch = DB::table('branches')->where('tenant_id', $tenant->id)->where('code', $branchCode)->first();
         if (!$branch) { $branchId = (string) Str::uuid(); DB::table('branches')->insert(['id' => $branchId, 'tenant_id' => $tenant->id, 'name' => $branchName, 'code' => $branchCode, 'status' => 'active', 'created_at' => now(), 'updated_at' => now()]); $branch = DB::table('branches')->where('id', $branchId)->first(); }
         $membership = DB::table('tenant_memberships')->where('tenant_id', $tenant->id)->where('user_id', $user->id)->first();

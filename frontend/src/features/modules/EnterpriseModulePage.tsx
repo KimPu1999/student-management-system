@@ -27,12 +27,14 @@ function display(value: unknown): string { if (value === null || value === undef
 
 export function EnterpriseModulePage({ module, tenantId, t }: { module: string; tenantId: string; t: Copy }) {
   const [data, setData] = useState<ModuleData | null>(null); const [error, setError] = useState(''); const [query, setQuery] = useState(''); const [status, setStatus] = useState(''); const [page, setPage] = useState(1); const [sort, setSort] = useState(''); const [direction, setDirection] = useState<'asc' | 'desc'>('desc'); const [busy, setBusy] = useState(false); const [showForm, setShowForm] = useState(false); const [editing, setEditing] = useState<RecordValue | null>(null); const [viewing, setViewing] = useState<RecordValue | null>(null);
+  const modulePath = tenantId === 'platform' ? `/api/v1/platform/modules/${module}` : `/api/v1/modules/${module}`;
+  const tenantHeaders: Record<string, string> = tenantId === 'platform' ? {} : { 'X-Tenant-Id': tenantId };
 
   useEffect(() => {
     if (!tenantId) return;
     setBusy(true); setError('');
     const params = new URLSearchParams({ q: query, status, page: String(page), per_page: '25', sort, direction });
-    moduleApi<ModuleResponse>(`/api/v1/modules/${module}?${params.toString()}`, { headers: { 'X-Tenant-Id': tenantId } }).then((result) => setData(result.data)).catch((reason) => setError(reason instanceof Error ? reason.message : 'Module unavailable.')).finally(() => setBusy(false));
+    moduleApi<ModuleResponse>(`${modulePath}?${params.toString()}`, { headers: tenantHeaders }).then((result) => setData(result.data)).catch((reason) => setError(reason instanceof Error ? reason.message : 'Module unavailable.')).finally(() => setBusy(false));
   }, [module, tenantId, query, status, page, sort, direction]);
 
   const reload = () => { setPage(1); setData(null); };
@@ -49,7 +51,7 @@ export function EnterpriseModulePage({ module, tenantId, t }: { module: string; 
         if (field.type === 'json' && payload[field.name] === '') delete payload[field.name];
       });
       const key = editing ? `/${String(editing.id || editing.tenant_id || '')}` : '';
-      await moduleApi(`/api/v1/modules/${module}${key}`, { method: editing ? 'PATCH' : 'POST', headers: { 'Content-Type': 'application/json', 'X-Tenant-Id': tenantId }, body: JSON.stringify(payload) });
+      await moduleApi(`${modulePath}${key}`, { method: editing ? 'PATCH' : 'POST', headers: { 'Content-Type': 'application/json', ...tenantHeaders }, body: JSON.stringify(payload) });
       setShowForm(false); setEditing(null); reload();
     }
     catch (reason) { setError(reason instanceof Error ? reason.message : 'Unable to save record.'); } finally { setBusy(false); }
@@ -57,12 +59,12 @@ export function EnterpriseModulePage({ module, tenantId, t }: { module: string; 
 
   async function archive(record: RecordValue) {
     const key = String(record.id || record.tenant_id || ''); if (!key || !window.confirm('Archive this record?')) return; setBusy(true); setError('');
-    try { await moduleApi(`/api/v1/modules/${module}/${key}`, { method: 'DELETE', headers: { 'X-Tenant-Id': tenantId } }); reload(); } catch (reason) { setError(reason instanceof Error ? reason.message : 'Unable to archive record.'); } finally { setBusy(false); }
+    try { await moduleApi(`${modulePath}/${key}`, { method: 'DELETE', headers: tenantHeaders }); reload(); } catch (reason) { setError(reason instanceof Error ? reason.message : 'Unable to archive record.'); } finally { setBusy(false); }
   }
 
   async function exportCsv() {
     setBusy(true); setError('');
-    try { const params = new URLSearchParams({ q: query, status }); const response = await fetchBackend(`/api/v1/modules/${module}/export?${params.toString()}`, { credentials: 'include', headers: { Accept: 'text/csv', 'X-Tenant-Id': tenantId } }); if (!response.ok) { const body = await response.json().catch(() => ({})); throw backendResponseError(response.status, body, `/api/v1/modules/${module}/export`); } const blob = await response.blob(); const url = URL.createObjectURL(blob); const anchor = document.createElement('a'); anchor.href = url; anchor.download = `${module}-export.csv`; anchor.click(); URL.revokeObjectURL(url); } catch (reason) { setError(reason instanceof Error ? reason.message : 'Unable to export records.'); } finally { setBusy(false); }
+    try { const params = new URLSearchParams({ q: query, status }); const exportPath = `${modulePath}/export?${params.toString()}`; const response = await fetchBackend(exportPath, { credentials: 'include', headers: { Accept: 'text/csv', ...tenantHeaders } }); if (!response.ok) { const body = await response.json().catch(() => ({})); throw backendResponseError(response.status, body, exportPath); } const blob = await response.blob(); const url = URL.createObjectURL(blob); const anchor = document.createElement('a'); anchor.href = url; anchor.download = `${module}-export.csv`; anchor.click(); URL.revokeObjectURL(url); } catch (reason) { setError(reason instanceof Error ? reason.message : 'Unable to export records.'); } finally { setBusy(false); }
   }
 
   if (!tenantId) return <section className="content"><div className="empty-state"><h2>Select a workspace</h2><p>Choose an authorized school workspace before opening this module.</p></div></section>;

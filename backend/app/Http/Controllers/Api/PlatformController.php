@@ -7,6 +7,7 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
+use Symfony\Component\HttpFoundation\StreamedResponse;
 
 class PlatformController
 {
@@ -49,7 +50,7 @@ class PlatformController
                 $platformTable = $hasTable && ($definition['global'] ?? false) === true;
                 $platformSpecial = in_array($key, ['schools', 'tenants'], true);
                 $available = !$unavailable && (
-                    in_array(($definition['kind'] ?? null), ['dashboard', 'analytics'], true)
+                    ($definition['kind'] ?? null) === 'dashboard'
                     || $platformSpecial
                     || $platformTable && $columns !== []
                 );
@@ -84,6 +85,53 @@ class PlatformController
         return response()->json(['success' => true, 'data' => ['rows' => $rows]]);
     }
 
+    public function moduleIndex(Request $request, string $module): JsonResponse
+    {
+        $definition = config("modules.modules.{$module}");
+        abort_if(!is_array($definition) || ($definition['global'] ?? false) !== true, 404, 'This module requires a school workspace.');
+        $table = (string) ($definition['table'] ?? '');
+        abort_if($table === '' || !Schema::hasTable($table), 501, 'The platform module database contract is unavailable.');
+        $columns = $this->safeColumns($table, $definition['columns'] ?? []);
+        abort_if($columns === [], 501, 'The platform module has no readable columns.');
+        $query = DB::table($table);
+        foreach (($definition['where'] ?? []) as $column => $value) {
+            if (Schema::hasColumn($table, $column)) $query->where($column, $value);
+        }
+        if ($request->filled('q')) {
+            $like = '%' . trim((string) $request->string('q')) . '%';
+            $searchColumns = array_values(array_filter($columns, fn (string $column): bool => $column !== 'id'));
+            $query->where(function ($nested) use ($table, $searchColumns, $like): void {
+                foreach ($searchColumns as $column) {
+                    $wrapped = $nested->getGrammar()->wrap("{$table}.{$column}");
+                    $nested->orWhereRaw("CAST({$wrapped} AS TEXT) ILIKE ?", [$like]);
+                }
+            });
+        }
+        $order = in_array((string) $request->input('sort'), $columns, true) ? (string) $request->input('sort') : ($columns[0] ?? 'id');
+        $direction = strtolower((string) $request->input('direction', 'desc')) === 'asc' ? 'asc' : 'desc';
+        $rows = $query->select($columns)->orderBy($order, $direction)->paginate(min(max((int) $request->input('per_page', 25), 1), 100));
+        return response()->json(['success' => true, 'data' => ['module' => $module, 'title' => $definition['title'] ?? $module, 'columns' => $columns, 'fields' => [], 'field_meta' => [], 'read_only' => true, 'rows' => $rows]]);
+    }
+
+    public function exportModule(Request $request, string $module): StreamedResponse|JsonResponse
+    {
+        $definition = config("modules.modules.{$module}");
+        abort_if(!is_array($definition) || ($definition['global'] ?? false) !== true, 404, 'This module requires a school workspace.');
+        $table = (string) ($definition['table'] ?? '');
+        abort_if($table === '' || !Schema::hasTable($table), 501, 'The platform module database contract is unavailable.');
+        $columns = $this->safeColumns($table, $definition['columns'] ?? []);
+        abort_if($columns === [], 501, 'The platform module has no exportable columns.');
+        $query = DB::table($table);
+        return response()->streamDownload(function () use ($query, $columns): void {
+            $handle = fopen('php://output', 'wb');
+            fputcsv($handle, $columns);
+            $query->select($columns)->chunk(500, function ($rows) use ($handle, $columns): void {
+                foreach ($rows as $row) fputcsv($handle, array_map(fn (string $column): mixed => data_get($row, $column), $columns));
+            });
+            fclose($handle);
+        }, str()->slug($definition['title'] ?? $module) . '-export.csv', ['Content-Type' => 'text/csv; charset=UTF-8']);
+    }
+
     public function storeTenant(Request $request): JsonResponse
     {
         $data = $request->validate([
@@ -104,7 +152,9 @@ class PlatformController
             $tenantId = (string) Str::uuid();
             DB::table('tenants')->insert(['id' => $tenantId, 'name' => $data['name'], 'slug' => $slug, 'status' => 'active', 'lifecycle_status' => 'active', 'timezone' => $data['timezone'] ?? config('app.timezone', 'Asia/Yangon'), 'currency' => strtoupper($data['currency'] ?? env('APP_CURRENCY', 'MMK')), 'created_at' => now(), 'updated_at' => now()]);
             if (Schema::hasTable('tenant_profiles')) {
-                DB::table('tenant_profiles')->insert(['tenant_id' => $tenantId, 'legal_name' => $data['name'], 'school_type' => $data['school_type'] ?? null, 'country' => $data['country'] ?? null, 'updated_at' => now()]);
+                DB::table('tenant_profiles')->upsert([
+                    ['tenant_id' => $tenantId, 'legal_name' => $data['name'], 'school_type' => $data['school_type'] ?? null, 'country' => $data['country'] ?? null, 'updated_at' => now()],
+                ], ['tenant_id'], ['legal_name', 'school_type', 'country', 'updated_at']);
             }
             $branchId = (string) Str::uuid();
             DB::table('branches')->insert(['id' => $branchId, 'tenant_id' => $tenantId, 'name' => $data['branch_name'] ?? 'Main Branch', 'code' => $branchCode, 'status' => 'active', 'created_at' => now(), 'updated_at' => now()]);

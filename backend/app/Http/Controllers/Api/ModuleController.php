@@ -169,7 +169,10 @@ class ModuleController
         $this->timestamps($values, $table, true);
 
         $key = $definition['key'] ?? 'id';
-        if (Schema::hasColumn($table, 'id')) {
+        if ($table === 'tenant_profiles' && $key === 'tenant_id') {
+            DB::table($table)->upsert([$values], [$key], array_values(array_diff(array_keys($values), [$key, 'created_at'])));
+            $id = $values[$key];
+        } elseif (Schema::hasColumn($table, 'id')) {
             $id = DB::table($table)->insertGetId($values, 'id');
         } else {
             DB::table($table)->insert($values);
