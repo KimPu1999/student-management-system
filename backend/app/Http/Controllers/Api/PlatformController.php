@@ -37,19 +37,23 @@ class PlatformController
         $groups = collect(config('modules.groups', []))->map(function (array $group): array {
             $group['items'] = collect($group['items'])->map(function (string $key): array {
                 $definition = config("modules.modules.{$key}", ['title' => $key]);
-                $table = $definition['table'] ?? null;
-                $hasTable = (bool) ($table && Schema::hasTable($table));
-                $columns = $hasTable ? $this->safeColumns($table, $definition['columns'] ?? []) : [];
                 $unavailable = ($definition['availability'] ?? 'available') === 'unavailable';
-                $available = !$unavailable && in_array($key, ['dashboard', 'analytics', 'tenants', 'schools'], true) && (($definition['kind'] ?? null) === 'dashboard' || ($definition['kind'] ?? null) === 'analytics' || ($hasTable && $columns !== []));
+                // Platform routes only expose platform overview and tenant management.
+                // School analytics and all other school modules require a selected tenant.
+                $available = !$unavailable && ($key === 'dashboard'
+                    || (in_array($key, ['tenants', 'schools'], true) && Schema::hasTable('tenants')));
+                $reason = $unavailable ? ($definition['unavailable_reason'] ?? 'This module is not configured.')
+                    : (!$available ? (in_array($key, ['tenants', 'schools'], true)
+                        ? 'The tenants database table is not available.'
+                        : 'Select an authorized school workspace for school modules.') : null);
                 return [
                     'key' => $key,
                     'title' => $definition['title'] ?? $key,
                     'href' => ($definition['kind'] ?? null) === 'dashboard' ? '#' : "#module/{$key}",
                     'available' => $available,
-                    'read_only' => true,
-                    'can_manage' => false,
-                    'unavailable_reason' => $unavailable ? ($definition['unavailable_reason'] ?? 'This module is not configured.') : (!$available ? 'The configured database contract is not available.' : null),
+                    'read_only' => !($available && in_array($key, ['tenants', 'schools'], true)),
+                    'can_manage' => $available && in_array($key, ['tenants', 'schools'], true),
+                    'unavailable_reason' => $reason,
                     'scope' => 'platform',
                 ];
             })->values()->all();
@@ -61,9 +65,10 @@ class PlatformController
 
     public function tenants(): JsonResponse
     {
-        $rows = Schema::hasTable('tenants')
-            ? DB::table('tenants')->orderBy('name')->paginate(25)
-            : collect();
+        if (!Schema::hasTable('tenants')) {
+            return response()->json(['success' => false, 'message' => 'The tenants table is missing. Run the verified development database migrations.', 'code' => 'TENANTS_TABLE_MISSING'], 503);
+        }
+        $rows = DB::table('tenants')->orderBy('name')->paginate(25);
         return response()->json(['success' => true, 'data' => ['rows' => $rows]]);
     }
 
