@@ -22,3 +22,71 @@ html,body,#app{min-height:100%}body{overflow-x:hidden;overflow-y:auto}.app-shell
 .profile-menu{position:relative}.profile-menu summary{display:flex;align-items:center;gap:8px;cursor:pointer;list-style:none}.profile-menu summary::-webkit-details-marker{display:none}.profile-name{max-width:150px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px;color:var(--ec-text);font-weight:700}.profile-menu-panel{position:absolute;right:0;top:calc(100% + 10px);z-index:20;min-width:150px;display:grid;gap:8px;padding:12px;background:var(--ec-surface);border:1px solid var(--ec-border);border-radius:10px;box-shadow:0 12px 30px #0002}.profile-menu-panel a{color:var(--ec-text);font-size:13px;text-decoration:none}.profile-menu-panel a:hover{color:#4f46e5}.verification-callout{display:grid;gap:6px;padding:12px;border:1px solid #fcd34d;background:#fffbeb;color:#92400e;border-radius:9px;font-size:12px}.verification-callout .secondary{justify-self:start}
 .quick-actions{margin-top:18px}.quick-action-list{display:flex;flex-wrap:wrap;gap:10px}.quick-action-list .secondary{font-size:12px}
 .subtitle{display:none}
+
+/* Login presentation: keep the existing auth request and validation, but give the
+   actual Vite login screen the EDUCORE split-panel visual treatment. */
+html:has(.auth-page), body:has(.auth-page) { min-height: 100%; background: #f1efff; }
+body:has(.auth-page) { min-height: 100vh; }
+.auth-page {
+  width: min(1180px, calc(100% - 48px));
+  min-height: min(760px, calc(100vh - 48px));
+  margin: 24px auto;
+  grid-template-columns: minmax(390px, .92fr) minmax(440px, 1.08fr);
+  gap: 0;
+  align-items: stretch;
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid #dfe2f1;
+  border-radius: 26px;
+  background: #fff;
+  box-shadow: 0 24px 70px #4338ca22;
+}
+.auth-brand {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  min-width: 0;
+  padding: clamp(42px, 6vw, 76px);
+  overflow: hidden;
+  color: #f8faff;
+  background: #171d45;
+}
+.auth-brand::after {
+  content: '⌂';
+  position: absolute;
+  right: 12%;
+  bottom: 8%;
+  display: grid;
+  place-items: center;
+  width: 220px;
+  height: 220px;
+  border: 3px solid #a898ff;
+  border-radius: 42% 58% 55% 45%;
+  color: #a898ff;
+  font-size: 90px;
+  opacity: .8;
+  transform: rotate(-8deg);
+}
+.auth-brand .brand { position: relative; z-index: 1; font-size: 20px; }
+.auth-brand .brand-mark { width: 42px; height: 42px; border-radius: 12px; background: #5744ee; box-shadow: 0 10px 24px #5744ee66; }
+.auth-brand p { position: relative; z-index: 1; max-width: 310px; margin: 26px 0 0; color: #e0e4ff; font-size: 21px; line-height: 1.45; }
+.auth-brand p::before { content: 'Welcome back'; display: block; margin-bottom: 14px; color: #fff; font-size: clamp(38px, 4vw, 58px); font-weight: 800; line-height: 1.04; letter-spacing: -.055em; }
+.auth-card { align-self: center; width: min(100%, 520px); margin: auto; padding: clamp(38px, 6vw, 70px); border: 0; border-radius: 0; box-shadow: none; }
+.auth-card h1 { margin-bottom: 12px; font-size: clamp(38px, 4vw, 52px); line-height: 1.06; letter-spacing: -.055em; }
+.auth-card .subtitle { display: block; margin-bottom: 26px; color: #64748b; }
+.auth-card label { gap: 7px; margin: 15px 0; color: #334155; font-size: 13px; }
+.auth-card input:not([type=checkbox]) { min-height: 50px; border-radius: 10px; padding: 13px 14px; background: #fff; }
+.auth-card input:not([type=checkbox]):focus { outline: 3px solid #c7d2fe; outline-offset: 1px; border-color: #6366f1; }
+.auth-card .check { margin: 17px 0 22px; color: #475569; }
+.auth-card .primary { min-height: 50px; border-radius: 10px; background: #4f46e5; }
+.auth-card .primary:hover { background: #4338ca; }
+.auth-card .center { margin-top: 18px; color: #4f46e5; }
+@media(max-width:700px){
+  body:has(.auth-page) { background: #f1efff; }
+  .auth-page { width: calc(100% - 24px); min-height: 0; margin: 12px auto; grid-template-columns: 1fr; border-radius: 20px; }
+  .auth-brand { min-height: 300px; padding: 32px 28px; }
+  .auth-brand p::before { font-size: 42px; }
+  .auth-brand::after { right: 8%; bottom: -70px; width: 180px; height: 180px; font-size: 70px; }
+  .auth-card { padding: 34px 24px 40px; }
+}
