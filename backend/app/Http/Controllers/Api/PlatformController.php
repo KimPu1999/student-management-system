@@ -41,7 +41,18 @@ class PlatformController
                 $hasTable = (bool) ($table && Schema::hasTable($table));
                 $columns = $hasTable ? $this->safeColumns($table, $definition['columns'] ?? []) : [];
                 $unavailable = ($definition['availability'] ?? 'available') === 'unavailable';
-                $available = !$unavailable && in_array($key, ['dashboard', 'analytics', 'tenants', 'schools'], true) && (($definition['kind'] ?? null) === 'dashboard' || ($definition['kind'] ?? null) === 'analytics' || ($hasTable && $columns !== []));
+                // Platform administration is not tenant-scoped. Do not use a
+                // small allow-list here: it made every legitimate platform
+                // module appear unavailable even when its contract existed.
+                // Tenant-scoped records remain workspace-required and are
+                // intentionally reported as such until a workspace is chosen.
+                $platformTable = $hasTable && ($definition['global'] ?? false) === true;
+                $platformSpecial = in_array($key, ['schools', 'tenants'], true);
+                $available = !$unavailable && (
+                    in_array(($definition['kind'] ?? null), ['dashboard', 'analytics'], true)
+                    || $platformSpecial
+                    || $platformTable && $columns !== []
+                );
                 return [
                     'key' => $key,
                     'title' => $definition['title'] ?? $key,
@@ -49,7 +60,13 @@ class PlatformController
                     'available' => $available,
                     'read_only' => true,
                     'can_manage' => false,
-                    'unavailable_reason' => $unavailable ? ($definition['unavailable_reason'] ?? 'This module is not configured.') : (!$available ? 'The configured database contract is not available.' : null),
+                    'unavailable_reason' => $unavailable
+                        ? ($definition['unavailable_reason'] ?? 'This module is not configured.')
+                        : (!$available
+                            ? (($hasTable && !($definition['global'] ?? false))
+                                ? 'Select a school workspace for this module.'
+                                : 'The configured database contract is not available.')
+                            : null),
                     'scope' => 'platform',
                 ];
             })->values()->all();
