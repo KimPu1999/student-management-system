@@ -71,6 +71,14 @@ class AuthorizeTenantAction
                     $query->where(function ($nested) use ($module, $action): void {
                         $nested->where('permissions.resource', $module)->where('permissions.action', $action);
                     })->orWhere('permissions.name', $module . '.' . $action);
+                    if ($module === 'dashboard' && $action === 'view') {
+                        $query->orWhere('permissions.name', 'school.dashboard.view')
+                            ->orWhere(function ($nested): void {
+                                $nested->where('permissions.module', 'school_management')
+                                    ->where('permissions.resource', 'dashboard')
+                                    ->where('permissions.action', 'view');
+                            });
+                    }
                 if (in_array($module, ['schools', 'school-profile'], true)) {
                     $canonicalAction = $action === 'manage' ? 'update' : $action;
                     $query->orWhere(function ($nested) use ($canonicalAction): void {

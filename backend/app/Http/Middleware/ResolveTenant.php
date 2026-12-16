@@ -22,6 +22,17 @@ class ResolveTenant
             ], 400);
         }
 
+        // "platform" is a frontend workspace selector value, not a school
+        // tenant UUID. Platform routes have their own middleware and must not
+        // reach this school-tenant resolver.
+        if ($tenantId === 'platform') {
+            return response()->json([
+                'success' => false,
+                'message' => 'Select an authorized school workspace before using this endpoint.',
+                'code' => 'SCHOOL_TENANT_REQUIRED',
+            ], 400);
+        }
+
         $isMember = DB::table('tenant_memberships')
             ->where('tenant_id', $tenantId)
             ->where('user_id', $user->getAuthIdentifier())

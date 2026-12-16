@@ -7,6 +7,7 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
+use Illuminate\Validation\Rule;
 use Symfony\Component\HttpFoundation\StreamedResponse;
 
 class PlatformController
@@ -83,6 +84,61 @@ class PlatformController
             ? DB::table('tenants')->orderBy('name')->paginate(25)
             : collect();
         return response()->json(['success' => true, 'data' => ['rows' => $rows]]);
+    }
+
+    public function showTenant(string $tenant): JsonResponse
+    {
+        $tenantRow = DB::table('tenants')->where('id', $tenant)->first();
+        abort_if(!$tenantRow, 404, 'School workspace not found.');
+
+        return response()->json(['success' => true, 'data' => [
+            'tenant' => $tenantRow,
+            'profile' => Schema::hasTable('tenant_profiles') ? DB::table('tenant_profiles')->where('tenant_id', $tenant)->first() : null,
+            'branches' => Schema::hasTable('branches') ? DB::table('branches')->where('tenant_id', $tenant)->orderBy('name')->get() : collect(),
+        ]]);
+    }
+
+    public function updateTenant(Request $request, string $tenant): JsonResponse
+    {
+        $tenantRow = DB::table('tenants')->where('id', $tenant)->first();
+        abort_if(!$tenantRow, 404, 'School workspace not found.');
+        $data = $request->validate([
+            'name' => ['sometimes', 'required', 'string', 'max:160'],
+            'slug' => ['sometimes', 'required', 'string', 'max:100', 'regex:/^[a-z0-9]+(?:-[a-z0-9]+)*$/', Rule::unique('tenants', 'slug')->ignore($tenant, 'id')],
+            'timezone' => ['sometimes', 'nullable', 'timezone'],
+            'currency' => ['sometimes', 'nullable', 'string', 'size:3'],
+            'school_type' => ['sometimes', 'nullable', 'string', 'max:80'],
+            'country' => ['sometimes', 'nullable', 'string', 'max:100'],
+            'legal_name' => ['sometimes', 'nullable', 'string', 'max:200'],
+        ]);
+
+        DB::transaction(function () use ($data, $tenant): void {
+            $tenantValues = array_intersect_key($data, array_flip(['name', 'slug', 'timezone', 'currency']));
+            if ($tenantValues !== []) {
+                if (isset($tenantValues['currency'])) $tenantValues['currency'] = strtoupper($tenantValues['currency']);
+                DB::table('tenants')->where('id', $tenant)->update(array_merge($tenantValues, ['updated_at' => now()]));
+            }
+            if (Schema::hasTable('tenant_profiles')) {
+                $profileValues = array_intersect_key($data, array_flip(['school_type', 'country', 'legal_name']));
+                if ($profileValues !== []) {
+                    if (isset($data['name']) && !isset($profileValues['legal_name'])) $profileValues['legal_name'] = $data['name'];
+                    $profileValues['updated_at'] = now();
+                    DB::table('tenant_profiles')->upsert([array_merge(['tenant_id' => $tenant], $profileValues)], ['tenant_id'], array_values(array_diff(array_keys($profileValues), ['tenant_id'])));
+                }
+            }
+        });
+
+        return response()->json(['success' => true, 'message' => 'School workspace updated.', 'data' => ['tenant' => DB::table('tenants')->where('id', $tenant)->first()]]);
+    }
+
+    public function destroyTenant(string $tenant): JsonResponse
+    {
+        $tenantRow = DB::table('tenants')->where('id', $tenant)->first();
+        abort_if(!$tenantRow, 404, 'School workspace not found.');
+        $values = ['status' => 'archived', 'updated_at' => now()];
+        if (Schema::hasColumn('tenants', 'lifecycle_status')) $values['lifecycle_status'] = 'archived';
+        DB::table('tenants')->where('id', $tenant)->update($values);
+        return response()->json(['success' => true, 'message' => 'School workspace archived.', 'data' => ['tenant_id' => $tenant, 'status' => 'archived']]);
     }
 
     public function moduleIndex(Request $request, string $module): JsonResponse

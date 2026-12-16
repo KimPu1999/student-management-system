@@ -43,6 +43,9 @@ Route::prefix('v1')->group(function (): void {
         Route::get('/modules/{module}/export', [PlatformController::class, 'exportModule'])->where('module', '[a-z0-9-]+');
         Route::get('/tenants', [PlatformController::class, 'tenants']);
         Route::post('/tenants', [PlatformController::class, 'storeTenant']);
+        Route::get('/tenants/{tenant}', [PlatformController::class, 'showTenant'])->where('tenant', '[0-9a-fA-F-]{36}');
+        Route::match(['put', 'patch'], '/tenants/{tenant}', [PlatformController::class, 'updateTenant'])->where('tenant', '[0-9a-fA-F-]{36}');
+        Route::delete('/tenants/{tenant}', [PlatformController::class, 'destroyTenant'])->where('tenant', '[0-9a-fA-F-]{36}');
     });
 
     Route::middleware(['auth:sanctum', ResolveTenant::class, AuthorizeTenantAction::class])->group(function (): void {
