@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import QRCode from 'qrcode';
 import { backendConnectionError, backendResponseError, ensureCsrf, fetchBackend } from '../../lib/network';
 
 type AccountUser = { id: string; name: string; email: string; email_verified_at?: string | null; status?: string };
@@ -19,6 +20,22 @@ async function accountApi<T>(path: string, options: RequestInit = {}): Promise<T
 }
 
 function ErrorMessage({ message }: { message: string }) { return message ? <div className="error" role="alert">{message}</div> : null; }
+
+function MfaQrCode({ value }: { value: string }) {
+  const [error, setError] = useState('');
+  const canvasRef = React.useRef<HTMLCanvasElement>(null);
+
+  useEffect(() => {
+    let active = true;
+    setError('');
+    if (!value || !canvasRef.current) return () => { active = false; };
+    QRCode.toCanvas(canvasRef.current, value, { width: 220, margin: 2, errorCorrectionLevel: 'M' })
+      .catch(() => { if (active) setError('Unable to render the MFA QR code. Use the secret below instead.'); });
+    return () => { active = false; };
+  }, [value]);
+
+  return <div className="mfa-qr-wrap"><canvas ref={canvasRef} aria-label="MFA authenticator QR code" />{error && <small className="error mfa-qr-error" role="alert">{error}</small>}</div>;
+}
 
 export function AccountPage({ kind }: { kind: 'profile' | 'security' }) {
   const [user, setUser] = useState<AccountUser | null>(null);
@@ -107,7 +124,7 @@ export function AccountPage({ kind }: { kind: 'profile' | 'security' }) {
       <form className="panel account-form" onSubmit={updatePassword}><div className="panel-head"><h2>Password</h2><span className="muted">8–12 characters</span></div><label>Current password<input name="current_password" type="password" required /></label><label>New password<input name="password" type="password" minLength={8} maxLength={12} required /></label><label>Confirm new password<input name="password_confirmation" type="password" minLength={8} maxLength={12} required /></label><button type="submit" className="primary" disabled={busy}>Update password</button></form>
     </div> : <>
       {security && <div className="metric-grid"><article className="metric-card"><div><span className="muted">Email verification</span><strong>{security.email_verified ? 'Verified' : 'Required'}</strong></div></article><article className="metric-card"><div><span className="muted">MFA</span><strong>{security.mfa_enabled ? 'Enabled' : 'Disabled'}</strong></div></article><article className="metric-card"><div><span className="muted">Active sessions</span><strong>{security.active_tokens}</strong></div></article><article className="metric-card"><div><span className="muted">Recovery codes</span><strong>{security.recovery_codes_remaining}</strong></div></article></div>}
-      <div className="dashboard-columns"><article className="panel account-form"><div className="panel-head"><h2>Multi-factor authentication</h2><span className="muted">TOTP authenticator</span></div>{security?.mfa_enabled ? <form onSubmit={disableMfa}><p>MFA is protecting this account. Enter a current authenticator code to disable it.</p><label>Authenticator code<input name="code" inputMode="numeric" pattern="[0-9]{6}" maxLength={6} required /></label><button type="submit" className="secondary" disabled={busy}>Disable MFA</button></form> : mfaSetup ? <form onSubmit={confirmMfa}><p>Enter this secret in an authenticator app, then confirm a six-digit code.</p><code className="security-secret">{mfaSetup.secret}</code><p className="muted">Recovery codes: {mfaSetup.recovery_codes.join(' · ')}</p><label>Authenticator code<input name="code" inputMode="numeric" pattern="[0-9]{6}" maxLength={6} required /></label><button type="submit" className="primary" disabled={busy}>Confirm MFA</button></form> : <><p>MFA is currently disabled for this account.</p><button type="button" className="primary" onClick={startMfa} disabled={busy}>Set up MFA</button></>}</article><article className="panel"><div className="panel-head"><h2>Active sessions</h2><span className="muted">Revoke individual tokens</span></div>{sessions.length ? <div className="activity-list">{sessions.map((session) => <div className="activity-row" key={session.id}><div><strong>{session.name}</strong><small>Created {session.created_at || 'unknown'}</small></div><button type="button" className="link danger" onClick={() => void revokeSession(session.id)}>Revoke</button></div>)}</div> : <div className="empty-inline">No active token sessions.</div>}</article></div>
+      <div className="dashboard-columns"><article className="panel account-form"><div className="panel-head"><h2>Multi-factor authentication</h2><span className="muted">TOTP authenticator</span></div>{security?.mfa_enabled ? <form onSubmit={disableMfa}><p>MFA is protecting this account. Enter a current authenticator code to disable it.</p><label>Authenticator code<input name="code" inputMode="numeric" pattern="[0-9]{6}" maxLength={6} required /></label><button type="submit" className="secondary" disabled={busy}>Disable MFA</button></form> : mfaSetup ? <form onSubmit={confirmMfa}><p>Scan this QR code with Google Authenticator, Microsoft Authenticator, or another TOTP app.</p><MfaQrCode value={mfaSetup.otpauth_url} /><p className="muted">If scanning is unavailable, enter this secret manually:</p><code className="security-secret">{mfaSetup.secret}</code><p className="muted">Recovery codes: {mfaSetup.recovery_codes.join(' · ')}</p><label>Authenticator code<input name="code" inputMode="numeric" pattern="[0-9]{6}" maxLength={6} required /></label><button type="submit" className="primary" disabled={busy}>Confirm MFA</button></form> : <><p>MFA is currently disabled for this account.</p><button type="button" className="primary" onClick={startMfa} disabled={busy}>Set up MFA</button></>}</article><article className="panel"><div className="panel-head"><h2>Active sessions</h2><span className="muted">Revoke individual tokens</span></div>{sessions.length ? <div className="activity-list">{sessions.map((session) => <div className="activity-row" key={session.id}><div><strong>{session.name}</strong><small>Created {session.created_at || 'unknown'}</small></div><button type="button" className="link danger" onClick={() => void revokeSession(session.id)}>Revoke</button></div>)}</div> : <div className="empty-inline">No active token sessions.</div>}</article></div>
       <article className="panel"><div className="panel-head"><h2>Login history</h2><span className="muted">Last 25 attempts</span></div>{history.length ? <div className="activity-list">{history.map((attempt) => <div className="activity-row" key={attempt.id}><div><strong>{attempt.succeeded ? 'Successful login' : 'Failed login'}</strong><small>{attempt.channel} · {attempt.user_agent || 'Unknown client'}</small></div><b>{attempt.created_at || ''}</b></div>)}</div> : <div className="empty-inline">No login history is available.</div>}</article>
     </>}
   </section>;
