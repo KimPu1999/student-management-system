@@ -27,6 +27,35 @@ function display(value: unknown): string { if (value === null || value === undef
 
 export function EnterpriseModulePage({ module, tenantId, t }: { module: string; tenantId: string; t: Copy }) {
   const [data, setData] = useState<ModuleData | null>(null); const [error, setError] = useState(''); const [query, setQuery] = useState(''); const [status, setStatus] = useState(''); const [page, setPage] = useState(1); const [sort, setSort] = useState(''); const [direction, setDirection] = useState<'asc' | 'desc'>('desc'); const [busy, setBusy] = useState(false); const [showForm, setShowForm] = useState(false); const [editing, setEditing] = useState<RecordValue | null>(null); const [viewing, setViewing] = useState<RecordValue | null>(null);
+  useEffect(() => {
+    const cleanups: Array<() => void> = [];
+    document.querySelectorAll<HTMLElement>('.modal').forEach((modal) => {
+      const handle = modal.querySelector<HTMLElement>('.panel-head');
+      if (!handle) return;
+      handle.style.cursor = 'move';
+      const start = (event: PointerEvent) => {
+        if ((event.target as HTMLElement).closest('button, input, textarea, select, a')) return;
+        const rect = modal.getBoundingClientRect();
+        const offsetX = event.clientX - rect.left;
+        const offsetY = event.clientY - rect.top;
+        modal.style.position = 'fixed';
+        modal.style.left = `${rect.left}px`;
+        modal.style.top = `${rect.top}px`;
+        modal.style.margin = '0';
+        modal.style.transform = 'none';
+        const move = (moveEvent: PointerEvent) => {
+          modal.style.left = `${Math.max(8, Math.min(window.innerWidth - modal.offsetWidth - 8, moveEvent.clientX - offsetX))}px`;
+          modal.style.top = `${Math.max(8, Math.min(window.innerHeight - modal.offsetHeight - 8, moveEvent.clientY - offsetY))}px`;
+        };
+        const stop = () => { document.removeEventListener('pointermove', move); document.removeEventListener('pointerup', stop); };
+        document.addEventListener('pointermove', move);
+        document.addEventListener('pointerup', stop, { once: true });
+      };
+      handle.addEventListener('pointerdown', start);
+      cleanups.push(() => handle.removeEventListener('pointerdown', start));
+    });
+    return () => cleanups.forEach((cleanup) => cleanup());
+  }, [showForm, viewing]);
   const modulePath = tenantId === 'platform' ? `/api/v1/platform/modules/${module}` : `/api/v1/modules/${module}`;
   const tenantHeaders: Record<string, string> = tenantId === 'platform' ? {} : { 'X-Tenant-Id': tenantId };
 
